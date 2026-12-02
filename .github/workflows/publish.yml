@@ -1,0 +1,74 @@
+# Publishes flutter_litert to pub.dev when a version tag is pushed.
+#
+# pub.dev trusts this repository directly (OpenID Connect): there is no token
+# or secret to keep. It only accepts a publish that
+#   * runs on a tag push, and
+#   * has a tag matching the pattern set on the package's Admin page
+#     (`v{{version}}`), with the version in pubspec.yaml.
+# See https://dart.dev/tools/pub/automated-publishing.
+#
+# To release: land the pubspec.yaml and CHANGELOG.md bump on main, then push
+# the tag `v<version>` on that commit.
+#
+# Run it by hand (Actions > Publish to pub.dev > Run workflow) to rehearse:
+# that validates and builds the package archive and publishes nothing.
+name: Publish to pub.dev
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the tag
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is the version in pubspec.yaml and CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -1)"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match pubspec.yaml version $version."
+            exit 1
+          fi
+          if ! grep -qE "^##[[:space:]]+\[?${version//./\\.}\]?([[:space:]]|$)" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no entry for $version."
+            exit 1
+          fi
+      - name: The tagged commit is on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tagged commit is not on main; only main is released."
+            exit 1
+          fi
+
+  publish:
+    name: Publish
+    needs: [check]
+    # On a manual run `check` is skipped and this is a rehearsal.
+    if: ${{ !cancelled() && (needs.check.result == 'success' || needs.check.result == 'skipped') }}
+    permissions:
+      id-token: write # pub.dev verifies the run through this OIDC token.
+    uses: dart-lang/setup-dart/.github/workflows/publish.yml@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+    with:
+      # Must be the environment named on the package's Admin page on pub.dev.
+      # Required reviewers on it are what gate a release.
+      environment: pub.dev
+      test-run: ${{ github.event_name != 'push' }}
