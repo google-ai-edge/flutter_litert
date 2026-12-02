@@ -1,4 +1,8 @@
-## Unreleased
+## 4.3.0
+
+Adds an on-disk GPU kernel cache to `CompiledModel`. On the web, the default
+tflite-js scripts are pinned and integrity-checked, and a custom op now
+validates what a model file tells it.
 
 ### CompiledModel
 
@@ -26,6 +30,26 @@
   * `copyWith(policy: ...)` keeps `gpuCache` for any policy, as the unnamed
     constructor does; a policy without the GPU ignores it. Pass
     `clearGpuCache: true` to drop it.
+
+### Web
+
+* `initializeWeb()` loads its three default tflite-js scripts from a pinned
+  commit instead of a git tag, and checks them against pinned SHA-384 hashes
+  with Subresource Integrity
+  ([#42](https://github.com/google-ai-edge/flutter_litert/pull/42)). A script
+  whose bytes do not match its hash is refused. URLs passed to
+  `initializeWeb()` are loaded without a check, as before. The loader script
+  and WASM files that `tf-tflite.min.js` fetches by itself are covered by the
+  pinned commit only.
+
+### Fixes
+
+* The `Convolution2DTransposeBias` custom op validates the tensor indices and
+  shapes stored in the model
+  ([#41](https://github.com/google-ai-edge/flutter_litert/pull/41)). A
+  malformed model now makes the op fail with an error instead of reading
+  outside the tensor array. This applies to every native platform; the web is
+  not affected.
 
 ## 4.2.0
 
