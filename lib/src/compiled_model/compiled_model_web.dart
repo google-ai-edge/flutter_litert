@@ -201,6 +201,11 @@ class CompiledModel {
   ///
   /// [CompiledModelConfig.requestedPrecision] is sent for WebGPU attempts as
   /// in [fromBufferAsync]; when it is unset, LiteRT.js picks the precision.
+  ///
+  /// LiteRT.js has no GPU storage type or backend option: when the policy
+  /// uses the GPU, a [CompiledModelConfig.gpuStorageType] or
+  /// [CompiledModelConfig.gpuBackend] other than `auto` throws
+  /// [UnsupportedError] before any attempt.
   static Future<CompiledModel> fromBufferWithConfigAsync(
     Uint8List bytes, {
     CompiledModelConfig config = const CompiledModelConfig.auto(),
@@ -212,6 +217,9 @@ class CompiledModel {
     );
 
     final primary = config.primaryAccelerators;
+    if (primary.contains(Accelerator.gpu)) {
+      _checkGpuOptions(config);
+    }
     // LiteRT.js accepts one backend name rather than a native accelerator
     // mask. A mixed policy therefore maps to a preferred backend attempt plus
     // the same complete WASM retry used by Auto. Keep [primary] as the public
@@ -241,6 +249,23 @@ class CompiledModel {
         requestedAccelerators: primary,
         requestedConfig: config,
         didFallback: true,
+      );
+    }
+  }
+
+  /// Throws [UnsupportedError] when [config] asks for a GPU storage type or
+  /// backend, which LiteRT.js cannot set.
+  static void _checkGpuOptions(CompiledModelConfig config) {
+    if (config.gpuStorageType != GpuStorageType.auto) {
+      throw UnsupportedError(
+        'GpuStorageType.${config.gpuStorageType.name} is not supported on the '
+        'web; use GpuStorageType.auto.',
+      );
+    }
+    if (config.gpuBackend != GpuBackend.auto) {
+      throw UnsupportedError(
+        'GpuBackend.${config.gpuBackend.name} is not supported on the web; '
+        'use GpuBackend.auto.',
       );
     }
   }

@@ -89,6 +89,56 @@ enum CompiledModelPolicy {
   npuWithCpuFallback,
 }
 
+/// Tensor storage for LiteRT's GPU accelerator, sent as its
+/// `buffer_storage_type` GPU option.
+///
+/// LiteRT 2.3 (`litert/c/litert_common.h`, `LiteRtDelegateBufferStorageType`)
+/// defines Default = 0, Buffer = 1 and Texture2D = 2, but its GPU delegate
+/// (`litert/runtime/accelerators/gpu/ml_drift_delegate_create.cc`) only checks
+/// for Buffer: Texture2D behaves like Default, so it is not offered here.
+///
+/// The GPU accelerators this plugin bundles pass it to the GPU delegate; its
+/// effect was checked on Android only. Buffer storage works around some GPU
+/// driver bugs and causes others, so choose it per device and verify the
+/// outputs there; see the README's "GPU storage type and backend" section.
+enum GpuStorageType {
+  /// The GPU delegate picks the storage for the device. Sends nothing.
+  auto,
+
+  /// Buffer storage for every tensor: `buffer_storage_type = 1`.
+  buffer,
+}
+
+/// GPU API used by Android's OpenCL/OpenGL accelerator, sent as its `backend`
+/// GPU option.
+///
+/// LiteRT 2.3 (`litert/c/litert_common.h`, `LiteRtGpuBackend`, identical at
+/// tags v2.3.0 and v2.3.2) defines Automatic = 0, OpenCl = 1, WebGpu = 2 and
+/// OpenGl = 3. Of the accelerators this plugin bundles, only Android's
+/// (`libLiteRtClGlAccelerator.so`,
+/// `litert/runtime/accelerators/gpu/ml_drift_cl_gl_accelerator.cc`) reads it,
+/// and it treats every value other than OpenGl as OpenCL, so WebGpu is not
+/// offered. The bundled Metal (iOS, macOS) and WebGPU (Windows, Linux)
+/// accelerators have one API each and ignore the option, so when the policy
+/// uses the GPU, a value other than [auto] throws [UnsupportedError] there
+/// and on the web.
+enum GpuBackend {
+  /// OpenCL, or OpenGL ES when the device has no OpenCL. Sends nothing.
+  auto,
+
+  /// OpenCL only: `backend = 1`. Compilation fails on a device without
+  /// OpenCL instead of switching to OpenGL ES.
+  openCl,
+
+  /// OpenGL ES: `backend = 3`. LiteRT's own comment on the value
+  /// (`litert/c/litert_common.h`, tag v2.3.2) reads:
+  ///
+  /// ```c
+  /// kLiteRtGpuBackendOpenGl = 3,  // Experimental, do not use.
+  /// ```
+  openGl,
+}
+
 /// On-disk cache for GPU kernels compiled by LiteRT.
 ///
 /// Without it, every [CompiledModel] load recompiles the GPU kernels, which
@@ -184,12 +234,25 @@ class CompiledModelConfig {
   /// while the unnamed constructor and [copyWith] keep it for any policy.
   final GpuCompilationCache? gpuCache;
 
+  /// Tensor storage for the GPU accelerator. Ignored, like [gpuCache], when
+  /// the policy does not use the GPU; a value other than
+  /// [GpuStorageType.auto] throws [UnsupportedError] on the web.
+  final GpuStorageType gpuStorageType;
+
+  /// GPU API for Android's GPU accelerator. Ignored, like [gpuCache], when
+  /// the policy does not use the GPU; when it does, a value other than
+  /// [GpuBackend.auto] throws [UnsupportedError] on other platforms. See
+  /// [GpuBackend].
+  final GpuBackend gpuBackend;
+
   /// Creates a policy-based CompiledModel configuration.
   const CompiledModelConfig({
     this.policy = CompiledModelPolicy.auto,
     Precision? precision,
     this.tensorBufferMode = TensorBufferMode.managed,
     this.gpuCache,
+    this.gpuStorageType = GpuStorageType.auto,
+    this.gpuBackend = GpuBackend.auto,
   }) : _precision = precision;
 
   /// Package-recommended accelerator selection.
@@ -197,6 +260,8 @@ class CompiledModelConfig {
     Precision? precision,
     this.tensorBufferMode = TensorBufferMode.managed,
     this.gpuCache,
+    this.gpuStorageType = GpuStorageType.auto,
+    this.gpuBackend = GpuBackend.auto,
   }) : policy = CompiledModelPolicy.auto,
        _precision = precision;
 
@@ -206,13 +271,17 @@ class CompiledModelConfig {
     this.tensorBufferMode = TensorBufferMode.managed,
   }) : policy = CompiledModelPolicy.cpu,
        _precision = precision,
-       gpuCache = null;
+       gpuCache = null,
+       gpuStorageType = GpuStorageType.auto,
+       gpuBackend = GpuBackend.auto;
 
   /// Strict GPU compilation.
   const CompiledModelConfig.gpu({
     Precision? precision,
     this.tensorBufferMode = TensorBufferMode.managed,
     this.gpuCache,
+    this.gpuStorageType = GpuStorageType.auto,
+    this.gpuBackend = GpuBackend.auto,
   }) : policy = CompiledModelPolicy.gpu,
        _precision = precision;
 
@@ -221,6 +290,8 @@ class CompiledModelConfig {
     Precision? precision,
     this.tensorBufferMode = TensorBufferMode.managed,
     this.gpuCache,
+    this.gpuStorageType = GpuStorageType.auto,
+    this.gpuBackend = GpuBackend.auto,
   }) : policy = CompiledModelPolicy.gpuWithCpuFallback,
        _precision = precision;
 
@@ -230,7 +301,9 @@ class CompiledModelConfig {
     this.tensorBufferMode = TensorBufferMode.managed,
   }) : policy = CompiledModelPolicy.npu,
        _precision = precision,
-       gpuCache = null;
+       gpuCache = null,
+       gpuStorageType = GpuStorageType.auto,
+       gpuBackend = GpuBackend.auto;
 
   /// NPU-preferred compilation with a complete CPU retry.
   const CompiledModelConfig.npuWithCpuFallback({
@@ -238,7 +311,9 @@ class CompiledModelConfig {
     this.tensorBufferMode = TensorBufferMode.managed,
   }) : policy = CompiledModelPolicy.npuWithCpuFallback,
        _precision = precision,
-       gpuCache = null;
+       gpuCache = null,
+       gpuStorageType = GpuStorageType.auto,
+       gpuBackend = GpuBackend.auto;
 
   /// Exact accelerator set used for the policy's first construction attempt.
   Set<Accelerator> get primaryAccelerators => switch (policy) {
@@ -273,19 +348,24 @@ class CompiledModelConfig {
   ///
   /// A new [policy] does not clear [gpuCache]: a policy without the GPU
   /// ignores it, and switching back to a GPU policy uses it again. Pass
-  /// [clearGpuCache] to drop it.
+  /// [clearGpuCache] to drop it. [gpuStorageType] and [gpuBackend] are kept
+  /// the same way; pass their `auto` value to reset them.
   CompiledModelConfig copyWith({
     CompiledModelPolicy? policy,
     Precision? precision,
     TensorBufferMode? tensorBufferMode,
     GpuCompilationCache? gpuCache,
     bool clearGpuCache = false,
+    GpuStorageType? gpuStorageType,
+    GpuBackend? gpuBackend,
   }) {
     return CompiledModelConfig(
       policy: policy ?? this.policy,
       precision: precision ?? _precision,
       tensorBufferMode: tensorBufferMode ?? this.tensorBufferMode,
       gpuCache: clearGpuCache ? null : (gpuCache ?? this.gpuCache),
+      gpuStorageType: gpuStorageType ?? this.gpuStorageType,
+      gpuBackend: gpuBackend ?? this.gpuBackend,
     );
   }
 
@@ -296,12 +376,20 @@ class CompiledModelConfig {
             policy == other.policy &&
             _precision == other._precision &&
             tensorBufferMode == other.tensorBufferMode &&
-            gpuCache == other.gpuCache;
+            gpuCache == other.gpuCache &&
+            gpuStorageType == other.gpuStorageType &&
+            gpuBackend == other.gpuBackend;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(policy, _precision, tensorBufferMode, gpuCache);
+  int get hashCode => Object.hash(
+    policy,
+    _precision,
+    tensorBufferMode,
+    gpuCache,
+    gpuStorageType,
+    gpuBackend,
+  );
 
   @override
   String toString() {
@@ -313,6 +401,8 @@ class CompiledModelConfig {
         'policy: CompiledModelPolicy.${policy.name}, '
         'precision: $precisionText, '
         'tensorBufferMode: TensorBufferMode.${tensorBufferMode.name}, '
-        'gpuCache: $gpuCache)';
+        'gpuCache: $gpuCache, '
+        'gpuStorageType: GpuStorageType.${gpuStorageType.name}, '
+        'gpuBackend: GpuBackend.${gpuBackend.name})';
   }
 }

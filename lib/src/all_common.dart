@@ -9,7 +9,9 @@ export 'compiled_model/compiled_model.dart'
         CompiledModel,
         CompiledModelConfig,
         CompiledModelPolicy,
+        GpuBackend,
         GpuCompilationCache,
+        GpuStorageType,
         Precision,
         TensorBufferMode;
 export 'compiled_model/compiled_model_selection.dart';

@@ -725,6 +725,73 @@ final model = CompiledModel.fromFileWithConfig(
   identical outputs, but a CI run showed no faster load, so do not count on
   a speedup on Apple platforms.
 
+### GPU storage type and backend
+
+Some GPU drivers compute some ops wrong in LiteRT's default GPU setup. Two
+`CompiledModelConfig` settings change that setup:
+
+```dart
+final model = CompiledModel.fromFileWithConfig(
+  modelPath,
+  config: const CompiledModelConfig.gpu(
+    gpuStorageType: GpuStorageType.buffer, // buffer_storage_type = 1
+  ),
+);
+```
+
+* `gpuStorageType: GpuStorageType.buffer` stores tensors in GPU buffers
+  instead of the storage the GPU delegate picks for the device. LiteRT also
+  defines a Texture2D value, but its GPU delegate treats it like the
+  default, so the plugin does not offer it. The GPU accelerators this plugin
+  bundles pass the setting on; its effect was checked on Android only.
+* `gpuBackend` picks the GPU API of Android's GPU accelerator:
+  `GpuBackend.openCl` (`backend = 1`) or `GpuBackend.openGl`
+  (`backend = 3`, OpenGL ES). LiteRT's own comment on that value
+  (`litert/c/litert_common.h`, tag v2.3.2) is
+  `kLiteRtGpuBackendOpenGl = 3,  // Experimental, do not use.` By default
+  the accelerator uses OpenCL, and OpenGL ES when the device has no OpenCL;
+  with `openCl` a device without OpenCL fails instead.
+* Of the accelerators this plugin bundles, only Android's reads
+  `gpuBackend`: the bundled Metal (iOS, macOS) and WebGPU (Windows, Linux)
+  accelerators have a single API and ignore it. So when the policy uses the
+  GPU, a value other than `GpuBackend.auto` throws `UnsupportedError` on
+  those platforms and on the web. A desktop app that supplies its own
+  runtime (`FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME` OFF) gets the same check.
+* Neither setting is a safe global default. Measured with
+  `CompiledModelConfig.gpu(precision: Precision.fp32, ...)` on a single 3x3
+  stride-1 `CONV_2D` (16 to 8 channels) and on the full YOLO26n detector,
+  10 runs each, as the largest deviation from the CPU output, in units of
+  the output's range:
+
+  | Device (Android 14, LiteRT 2.3.2) | `auto` | `buffer` | `openGl` |
+  |---|---|---|---|
+  | Galaxy S24 (Adreno 750) | 0.16–0.69 (wrong) | 1.4e-6 | 1.4e-6 |
+  | Xperia 1 V (Adreno 740) | 2e-6 | 0.7–6.8 (wrong) | 1.4e-6 |
+
+  These two phones are the only devices measured. The S24 case is
+  [ml-drift#36](https://github.com/google-ai-edge/ml-drift/issues/36).
+  Choose the setting per device and check the outputs on that device, for
+  example with `verifyCompiledModel`:
+
+  ```dart
+  // Only for a device whose outputs were checked with this setting.
+  final config = CompiledModelConfig.gpu(
+    gpuBackend: deviceNeedsOpenGl ? GpuBackend.openGl : GpuBackend.auto,
+  );
+  ```
+
+* With a `GpuCompilationCache`, use a different `key` when you change
+  `gpuStorageType` or `gpuBackend`. Whether LiteRT's program cache tells
+  entries apart by these settings is not verified.
+* `auto`, the default for both, sends nothing: the GPU options are the same
+  as without the settings. Like `gpuCache`, both are used only by the GPU
+  attempt; CPU and NPU policies and the CPU fallback ignore them. On the
+  web, LiteRT.js has neither, and when the policy uses the GPU a value
+  other than `auto` throws `UnsupportedError`. The Play services runtime
+  may not honour them if it does not forward GPU options.
+* A setting that cannot apply throws before compilation starts, so `auto`
+  and `gpuWithCpuFallback` do not hide it behind the CPU fallback.
+
 ### CompiledModel on the web
 
 On the web, `CompiledModel` is backed by Google's LiteRT.js runtime: `Accelerator.cpu` maps to the WASM backend and `Accelerator.gpu` to WebGPU. Compilation and inference are Promise-based in the browser, so only the asynchronous API is available there. The async variants also work on native (where they wrap the synchronous path), so portable code should use them:

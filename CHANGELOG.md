@@ -1,3 +1,30 @@
+## Unreleased
+
+### CompiledModel
+
+* **GPU storage type and backend.** `CompiledModelConfig` takes a
+  `gpuStorageType` (`GpuStorageType.auto` or `buffer`) and a `gpuBackend`
+  (`GpuBackend.auto`, `openCl` or `openGl`), sent to LiteRT's GPU
+  accelerator as `buffer_storage_type = 1` and `backend = 1` or `3`. They
+  work around GPU driver bugs. Measured on two Android 14 phones with
+  LiteRT 2.3.2 (a 3x3 stride-1 `CONV_2D` and YOLO26n, fp32): on a Galaxy
+  S24 (Adreno 750) the default computes wrong and `buffer` and `openGl`
+  right ([ml-drift#36](https://github.com/google-ai-edge/ml-drift/issues/36));
+  on an Xperia 1 V (Adreno 740) the default and `openGl` compute right and
+  `buffer` wrong. Neither is a safe global default: choose per device and
+  verify there. LiteRT marks OpenGL `// Experimental, do not use.` See
+  [GPU storage type and backend](README.md#gpu-storage-type-and-backend).
+  * Both default to `auto`, which sends nothing, so existing configs send
+    the same GPU options as before.
+  * Of the accelerators this plugin bundles, only Android's reads
+    `gpuBackend`. When the policy uses the GPU, a value other than `auto`
+    throws `UnsupportedError` on iOS, macOS, Windows, Linux and the web,
+    before compilation starts, so a CPU fallback cannot hide it. On the web
+    a `gpuStorageType` other than `auto` throws the same way.
+  * Use a different `GpuCompilationCache` key when either setting changes.
+  * Like `gpuCache`, both are used only by the GPU attempt, and
+    `copyWith(policy: ...)` keeps them.
+
 ## 4.3.0
 
 Adds an on-disk GPU kernel cache to `CompiledModel`. On the web, the default
