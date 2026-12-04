@@ -2074,6 +2074,13 @@ Because a few WebGPU stacks compile and run without error yet are unusably slow,
 - If you are writing a plugin on top of `flutter_litert`, add a web code path that works with bytes instead of file paths / native handles.
 - For the LiteRT.js path, rely on the auto-loader by default. Provide your own loader or self-hosted URLs only when your app needs stricter CSP, offline operation, or pinned assets.
 
+## Contributing
+
+`flutter_litert` is developed in Google's internal repository and mirrored to
+[GitHub](https://github.com/google-ai-edge/flutter_litert). Pull requests are
+welcome: they are reviewed on GitHub, then imported and merged from there. See
+[CONTRIBUTING.md](https://github.com/google-ai-edge/flutter_litert/blob/main/CONTRIBUTING.md).
+
 ## Credits
 
 Based on [`tflite_flutter`](https://pub.dev/packages/tflite_flutter) by the TensorFlow team and contributors.
