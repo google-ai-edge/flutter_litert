@@ -104,6 +104,26 @@ void main() {
         expect(callbackCount, 0);
       },
     );
+
+    test('a GPU storage type or backend throws before any attempt', () async {
+      var callbackCount = 0;
+      for (final config in const [
+        CompiledModelConfig.auto(gpuStorageType: GpuStorageType.buffer),
+        CompiledModelConfig.gpuWithCpuFallback(gpuBackend: GpuBackend.openGl),
+        CompiledModelConfig.gpu(gpuBackend: GpuBackend.openCl),
+      ]) {
+        await expectLater(
+          CompiledModel.fromBufferWithConfigAsync(
+            modelBytes,
+            config: config,
+            onFallback: (_) => callbackCount++,
+          ),
+          throwsUnsupportedError,
+          reason: '$config',
+        );
+      }
+      expect(callbackCount, 0);
+    });
   });
 
   // These tests exercise the real LiteRT.js runtime, auto-loaded from
