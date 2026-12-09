@@ -240,6 +240,8 @@ class CompiledModel {
         precision: config.precision,
         tensorBufferMode: config.tensorBufferMode,
         gpuCache: config.gpuCache,
+        gpuStorageType: config.gpuStorageType,
+        gpuBackend: config.gpuBackend,
         createModel: (rt, environment) =>
             _createModelFromFile(rt, environment, path),
       ),
@@ -304,6 +306,8 @@ class CompiledModel {
         precision: config.precision,
         tensorBufferMode: config.tensorBufferMode,
         gpuCache: config.gpuCache,
+        gpuStorageType: config.gpuStorageType,
+        gpuBackend: config.gpuBackend,
         createModel: (rt, environment) =>
             _createModelFromBuffer(rt, environment, bytes),
       ),
@@ -426,11 +430,15 @@ class CompiledModel {
     compile,
   }) {
     final primary = config.primaryAccelerators;
-    final gpuCache = config.gpuCache;
-    if (gpuCache != null && primary.contains(Accelerator.gpu)) {
-      // Invalid cache settings are a caller bug, not a GPU failure: throw
+    if (primary.contains(Accelerator.gpu)) {
+      // Invalid GPU settings are a caller bug, not a GPU failure: throw
       // before the CPU fallback could hide them.
-      prepareGpuCompilationCache(gpuCache);
+      checkGpuBackendSupported(
+        config.gpuBackend,
+        isAndroid: Platform.isAndroid,
+      );
+      final gpuCache = config.gpuCache;
+      if (gpuCache != null) prepareGpuCompilationCache(gpuCache);
     }
     try {
       return compile(primary, false);
@@ -584,6 +592,8 @@ class CompiledModel {
     required TensorBufferMode tensorBufferMode,
     CompiledModelConfig? requestedConfig,
     GpuCompilationCache? gpuCache,
+    GpuStorageType gpuStorageType = GpuStorageType.auto,
+    GpuBackend gpuBackend = GpuBackend.auto,
     bool didFallback = false,
     required _ModelSource Function(LiteRtBindings rt, Pointer<Void> environment)
     createModel,
@@ -626,6 +636,8 @@ class CompiledModel {
           options,
           precision: precision,
           cache: gpuCache,
+          storageType: gpuStorageType,
+          backend: gpuBackend,
         );
       }
       final source = createModel(rt, environment);
@@ -1308,7 +1320,16 @@ Pointer<Void> _createOptions(LiteRtBindings rt, int acceleratorMask) {
 }
 
 /// Builds the TOML-style `gpu_options` payload LiteRT parses, or null when no
-/// option needs to be sent (fp16 with no cache).
+/// option needs to be sent (fp16, no cache, and `auto` storage type and
+/// backend).
+///
+/// The keys and values are those LiteRT's parser reads in
+/// `litert/c/options/litert_gpu_options.cc` (`LrtCreateGpuOptionsFromToml`),
+/// identical at the v2.3.0 and v2.3.2 tags, with the enums of
+/// `litert/c/litert_common.h`: `precision` is a `LiteRtDelegatePrecision`
+/// (Fp32 = 2), `buffer_storage_type` a `LiteRtDelegateBufferStorageType`
+/// (Buffer = 1) and `backend` a `LiteRtGpuBackend` (OpenCl = 1,
+/// OpenGl = 3).
 ///
 /// LiteRT only accepts GPU settings as this text (its GPU option setters are
 /// not exported from the bundled libraries). It strips one pair of
@@ -1321,10 +1342,26 @@ Pointer<Void> _createOptions(LiteRtBindings rt, int acceleratorMask) {
 String? buildGpuOptionsPayload({
   required Precision precision,
   GpuCompilationCache? cache,
+  GpuStorageType storageType = GpuStorageType.auto,
+  GpuBackend backend = GpuBackend.auto,
 }) {
   final lines = <String>[];
   if (precision == Precision.fp32) {
     lines.add('precision = 2'); // LiteRT's fp32 delegate precision value.
+  }
+  switch (storageType) {
+    case GpuStorageType.auto:
+      break;
+    case GpuStorageType.buffer:
+      lines.add('buffer_storage_type = 1');
+  }
+  switch (backend) {
+    case GpuBackend.auto:
+      break;
+    case GpuBackend.openCl:
+      lines.add('backend = 1');
+    case GpuBackend.openGl:
+      lines.add('backend = 3');
   }
   if (cache != null) {
     _checkGpuCacheValue('GpuCompilationCache.directory', cache.directory);
@@ -1336,6 +1373,24 @@ String? buildGpuOptionsPayload({
   }
   if (lines.isEmpty) return null;
   return '${lines.join('\n')}\n';
+}
+
+/// Throws [UnsupportedError] when [backend] is not [GpuBackend.auto] and the
+/// platform is not Android (decided by [isAndroid]).
+///
+/// Of the accelerators this plugin bundles, only Android's OpenCL/OpenGL one
+/// reads LiteRT's `backend` option; the bundled Metal and WebGPU accelerators
+/// run their one API and ignore it, so the request would have no effect. A
+/// desktop app that supplies its own runtime
+/// (`FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME` OFF) is held to the same rule. Called before the first compile attempt so
+/// a CPU fallback cannot hide it. Exposed for unit tests.
+void checkGpuBackendSupported(GpuBackend backend, {required bool isAndroid}) {
+  if (backend == GpuBackend.auto || isAndroid) return;
+  throw UnsupportedError(
+    'GpuBackend.${backend.name} is only supported on Android, where LiteRT '
+    'can run the GPU on OpenCL or OpenGL ES. The GPU accelerator on this '
+    'platform has a single backend; use GpuBackend.auto.',
+  );
 }
 
 /// Checks [cache] and creates its directory before the first compile attempt.
@@ -1388,8 +1443,15 @@ Pointer<Utf8>? _addGpuOptions(
   Pointer<Void> options, {
   required Precision precision,
   GpuCompilationCache? cache,
+  required GpuStorageType storageType,
+  required GpuBackend backend,
 }) {
-  final text = buildGpuOptionsPayload(precision: precision, cache: cache);
+  final text = buildGpuOptionsPayload(
+    precision: precision,
+    cache: cache,
+    storageType: storageType,
+    backend: backend,
+  );
   if (text == null) return null;
   final identifier = 'gpu_options'.toNativeUtf8();
   final payload = text.toNativeUtf8();
