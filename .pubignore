@@ -4,8 +4,6 @@
 ios/TensorFlowLiteC.xcframework/
 ios/TensorFlowLiteCCoreML.xcframework/
 ios/TensorFlowLiteCMetal.xcframework/
-ios/LiteRt.xcframework/
-ios/LiteRtMetalAccelerator.xcframework/
 
 # flutter_litert_flex is a separate package (3.3 GB of .o files + xcframeworks)
 flutter_litert_flex/

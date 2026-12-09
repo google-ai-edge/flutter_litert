@@ -47,39 +47,17 @@ let package = Package(
             url: "https://github.com/google-ai-edge/flutter_litert/releases/download/coreml-ios-v1.2.0/TensorFlowLiteCCoreML-spm.xcframework.zip",
             checksum: "a16b908a36ad17cb520b6a79a8f81aa45b57e8c2abf970746686d3458b41aedd"
         ),
-        // LiteRT Next runtime + Metal accelerator (CompiledModel API). These
-        // are the same conventional framework-wrapped xcframeworks the
-        // CocoaPods channel ships (built by
-        // scripts/wrap_litert_ios_frameworks.sh). Earlier releases shipped
-        // library-type xcframeworks holding bare dylibs so that LiteRT's
-        // GPU-plugin file-name scan (`libLiteRtMetalAccelerator.dylib`) would
-        // work, but Xcode embeds those as loose dylibs in the app's
-        // Frameworks/ directory, and App Store validation rejects that bundle
-        // shape (ITMS-90426, issue #15). The framework rename breaks the
-        // file-name scan, so the flutter_litert_gpu_shim target exports
-        // LiteRtRegisterGpuAccelerator, which the runtime finds through its
-        // RTLD_DEFAULT registration probe instead.
-        .binaryTarget(
-            name: "LiteRt",
-            url: "https://github.com/google-ai-edge/flutter_litert/releases/download/litert-ios-v2.0.0/LiteRt-spm.xcframework.zip",
-            checksum: "8cb7f1412c78481aa3cd942e0f99c63cc1bc7c97ff3ff8f114d08811e4a384cb"
-        ),
-        .binaryTarget(
-            name: "LiteRtMetalAccelerator",
-            url: "https://github.com/google-ai-edge/flutter_litert/releases/download/litert-ios-v2.0.0/LiteRtMetalAccelerator-spm.xcframework.zip",
-            checksum: "cb6cdab2109fd1a256ff848126bf6bb768f6c564c03e008cce77cf07e2af61f0"
-        ),
+        // LiteRT Next runtime + Metal accelerator (CompiledModel API) are
+        // bundled by package:litert's Dart build hook as LiteRt.framework and
+        // LiteRtMetalAccelerator.framework.
         .target(
             name: "flutter_litert",
             dependencies: [
                 .target(name: "TensorFlowLiteC"),
                 .target(name: "TensorFlowLiteCMetal"),
                 .target(name: "TensorFlowLiteCCoreML"),
-                .target(name: "LiteRt"),
-                .target(name: "LiteRtMetalAccelerator"),
                 .target(name: "flutter_litert_delegate_symbols"),
                 .target(name: "flutter_litert_custom_ops"),
-                .target(name: "flutter_litert_gpu_shim"),
                 .target(name: "flutter_litert_npu_shim"),
                 .product(name: "FlutterFramework", package: "FlutterFramework"),
             ],
@@ -111,21 +89,6 @@ let package = Package(
             ],
             path: "Sources/flutter_litert_custom_ops",
             publicHeadersPath: "include"
-        ),
-        // Registers the Metal accelerator with the LiteRT Next runtime. The
-        // framework-wrapped LiteRt binaries defeat the runtime's bare-dylib
-        // file-name scan, so this exports the LiteRtRegisterGpuAccelerator
-        // probe target (shared with the CocoaPods channel via
-        // ios/Classes/litert_gpu_accelerator_shim.c). No binary-target
-        // dependency: the shim talks to the runtime purely through
-        // dlopen/dlsym at run time.
-        .target(
-            name: "flutter_litert_gpu_shim",
-            path: "Sources/flutter_litert_gpu_shim",
-            publicHeadersPath: "include",
-            linkerSettings: [
-                .linkedFramework("CoreFoundation", .when(platforms: [.iOS])),
-            ]
         ),
         // Registers flutter_litert's patched Core ML delegate as an explicit
         // LiteRT NPU accelerator. The patched CoreML binary is optional at

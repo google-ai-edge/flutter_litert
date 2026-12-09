@@ -26,3 +26,9 @@ dependency_overrides:
 flutter:
   assets:
     - assets/
+
+hooks:
+  user_defines:
+    litert:
+      buildMode: system
+      library: libflutter_litert_runtime.so

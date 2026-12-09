@@ -109,45 +109,9 @@ runtimes, classic delegates, and the CompiledModel API.
     puts '[flutter_litert] TensorFlow Lite iOS frameworks installed.'
   end
 
-  # LiteRT Next runtime + Metal accelerator (CompiledModel API). CocoaPods
-  # rejects vendored xcframeworks containing bare dylibs, so these are
-  # conventional framework-wrapped variants (built by
-  # scripts/wrap_litert_ios_frameworks.sh). The framework rename breaks
-  # LiteRT's GPU-plugin file-name scan; Classes/litert_gpu_accelerator_shim.c
-  # registers the Metal accelerator instead. (The SwiftPM channel ships the
-  # same framework-wrapped xcframeworks: App Store validation rejects loose
-  # bare dylibs in Frameworks/, ITMS-90426, issue #15.)
-  # Check BOTH slices: a stale download may carry only an arm64-only
-  # `ios-arm64-simulator` slice (no x86_64), whose identifier does not match
-  # the `ios-arm64_x86_64-simulator` that CocoaPods' slice selection expects.
-  # Requiring the simulator marker forces a re-download over such a cache.
-  litert_device_marker = File.join(framework_dir, 'LiteRt.xcframework',
-                                   'ios-arm64', 'LiteRt.framework', 'LiteRt')
-  litert_sim_marker = File.join(framework_dir, 'LiteRt.xcframework',
-                                'ios-arm64_x86_64-simulator', 'LiteRt.framework', 'LiteRt')
-  # The Dart bindings use the LiteRT 2.3.x ABI (environment-aware model
-  # loaders, versioned accelerator definitions), so a cached 2.1.x runtime
-  # must be replaced too, not only an incomplete one.
-  litert_version = '2.3.2'
-  litert_plist = File.join(framework_dir, 'LiteRt.xcframework', 'ios-arm64',
-                           'LiteRt.framework', 'Info.plist')
-  litert_current = File.exist?(litert_plist) &&
-                   `/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '#{litert_plist}' 2>/dev/null`
-                     .strip == litert_version
-  unless File.exist?(litert_device_marker) && File.exist?(litert_sim_marker) && litert_current
-    puts '[flutter_litert] Downloading LiteRT Next iOS frameworks...'
-    zip = File.join(framework_dir, '_litert_ios.zip')
-    litert_zip_sha256 = 'e2bff21bae9bfc7c59e8acc7bcab8a9bab25e1798d1d49895b04b4c606dc46cc'
-    system("curl #{curl_options} 'https://github.com/google-ai-edge/flutter_litert/releases/download/litert-ios-v2.0.0/litert-ios-frameworks.zip' -o '#{zip}'")
-    abort '[flutter_litert] ERROR: Failed to download LiteRT Next iOS frameworks. Check your internet connection.' unless $?.success?
-    verify_download.call(zip, litert_zip_sha256, 'The LiteRT Next iOS frameworks download')
-    # Remove any stale slices first so an old arm64-only simulator slice can't
-    # linger alongside the freshly downloaded universal one.
-    system("rm -rf '#{File.join(framework_dir, 'LiteRt.xcframework')}' '#{File.join(framework_dir, 'LiteRtMetalAccelerator.xcframework')}'")
-    system("unzip -qo '#{zip}' -d '#{framework_dir}'")
-    File.delete(zip) if File.exist?(zip)
-    puts '[flutter_litert] LiteRT Next iOS frameworks installed.'
-  end
+  # LiteRT Next runtime + Metal accelerator (CompiledModel API) are bundled by
+  # package:litert's Dart build hook as LiteRt.framework and
+  # LiteRtMetalAccelerator.framework.
 
   # When flutter_litert_flex is present, TensorFlowLiteFlex needs -all_load to
   # pull in C++ static initializers for TF op registration. TFLiteC and TFLiteFlex
@@ -220,9 +184,7 @@ runtimes, classic delegates, and the CompiledModel API.
 
   s.vendored_frameworks = 'TensorFlowLiteC.xcframework',
                            'TensorFlowLiteCMetal.xcframework',
-                           'TensorFlowLiteCCoreML.xcframework',
-                           'LiteRt.xcframework',
-                           'LiteRtMetalAccelerator.xcframework'
+                           'TensorFlowLiteCCoreML.xcframework'
 
   s.pod_target_xcconfig = common_xcconfig.merge({
     # Xcode 27's linker rejects the legacy -ObjC option. The generated

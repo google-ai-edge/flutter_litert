@@ -19,16 +19,15 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter_litert/src/bindings/android_runtime_shim.dart';
-import 'package:flutter_litert/src/bindings/litert_loader.dart';
 import 'package:flutter_litert/src/bindings/tensorflow_lite_bindings_generated.dart';
 import 'package:flutter_litert/src/delegates/delegate_library_loader.dart';
 
 /// Top-level finals are initialized lazily on first access in Dart.
 final DynamicLibrary _dylib = () {
-  // The bundled runtime exports the TfLite C API from the same library as the
-  // LiteRt C API, so Interpreter and CompiledModel share one handle.
+  // On Android, classic Interpreter loads from libtensorflowlite_jni.so while
+  // CompiledModel binds directly to package:litert's libLiteRt.so.
   if (Platform.isAndroid) {
-    return litertDynamicLibrary;
+    return DynamicLibrary.open('libtensorflowlite_jni.so');
   }
 
   if (Platform.isIOS) {
