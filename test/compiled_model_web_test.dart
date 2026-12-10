@@ -31,8 +31,100 @@ const _addModelBase64 =
     'BAAAAAEAAAAIAAAACAAAAAMAAAAMAAwABAAAAAAACAAMAAAAEAAAAAQAAAADAAAAYWRkAAQAAAAB'
     'AAAACAAAAAgAAAADAAAAAQAAAAgAAAAEAAQABAAAAA==';
 
+/// A model with one [4] input per element type LiteRT.js runs (int8, uint8,
+/// int16, uint16, int32, bool, float32 and float64, in that order); each
+/// output `y_<input>` is `x * 2 + 1` in the input's type (`!x` for bool).
+const _typedIoModelBase64 =
+    'HAAAAFRGTDMUACAAHAAYABQAEAAMAAAACAAEABQAAAAcAAAANAIAAIwCAABsBAAAfAQAAJQSAAAD'
+    'AAAAAQAAAAQAAAB29///DAAAABwAAAAcAQAADwAAAHNlcnZpbmdfZGVmYXVsdAAIAAAA5AAAAMQA'
+    'AACkAAAAhAAAAGQAAABEAAAAJAAAAAQAAAAE/v//JAAAAAQAAAALAAAAeV9oX2Zsb2F0NjQAIP7/'
+    '/yEAAAAEAAAACwAAAHlfZ19mbG9hdDMyADz+//8PAAAABAAAAAgAAAB5X2ZfYm9vbAAAAABY/v//'
+    'HwAAAAQAAAAJAAAAeV9lX2ludDMyAAAAdP7//xwAAAAEAAAACgAAAHlfZF91aW50MTYAAJD+//8Z'
+    'AAAABAAAAAkAAAB5X2NfaW50MTYAAACs/v//FgAAAAQAAAAJAAAAeV9iX3VpbnQ4AAAAyP7//xMA'
+    'AAAEAAAACAAAAHlfYV9pbnQ4AAAAAAgAAADQAAAAuAAAAJwAAAB8AAAAYAAAAEQAAAAkAAAABAAA'
+    'AAj///8HAAAABAAAAAkAAABoX2Zsb2F0NjQAAAAk////AwAAAAQAAAAJAAAAZ19mbG9hdDMyAAAA'
+    'QP///wIAAAAEAAAABgAAAGZfYm9vbAAAWP///wQAAAAEAAAABwAAAGVfaW50MzIAcP///wEAAAAE'
+    'AAAACAAAAGRfdWludDE2AAAAAIz///8FAAAABAAAAAcAAABjX2ludDE2AM79//8EAAAABwAAAGJf'
+    'dWludDgAuP///wYAAAAEAAAABgAAAGFfaW50OAAAAgAAADQAAAAEAAAA3P///ycAAAAEAAAAEwAA'
+    'AENPTlZFUlNJT05fTUVUQURBVEEACAAMAAgABAAIAAAAJgAAAAQAAAATAAAAbWluX3J1bnRpbWVf'
+    'dmVyc2lvbgAoAAAA3AEAANQBAADMAQAAxAEAALwBAAC0AQAArAEAAKQBAACcAQAAiAEAAGwBAABk'
+    'AQAAXAEAAFQBAABMAQAARAEAADwBAAA0AQAALAEAACQBAAAcAQAAFAEAAAwBAAAEAQAA/AAAAPQA'
+    'AADsAAAA5AAAANwAAADUAAAAzAAAAMQAAAC8AAAAtAAAAKwAAACkAAAAnAAAAJQAAAB0AAAABAAA'
+    'APr+//8EAAAAYAAAABAAAAAAAAAACAAOAAgABAAIAAAAEAAAACQAAAAAAAYACAAEAAYAAAAEAAAA'
+    'AAAAAAwAGAAUABAADAAEAAwAAABqCAm9ZT1i0gMAAAACAAAABAAAAAYAAAAyLjIwLjAAAGb///8E'
+    'AAAAEAAAADIuMTIuMAAAAAAAAAAAAAAE8f//CPH//wzx//8Q8f//FPH//xjx//8c8f//IPH//yTx'
+    '//8o8f//LPH//zDx//808f//OPH//zzx//9A8f//RPH//0jx//9M8f//UPH//1Tx//9Y8f//XPH/'
+    '/2Dx//9k8f//aPH//2zx///u////BAAAAAQAAAAAAIA/AAAGAAgABAAGAAAABAAAAAQAAAAAAABA'
+    'mPH//5zx//+g8f//pPH//6jx//+s8f//sPH//7Tx//+48f//DwAAAE1MSVIgQ29udmVydGVkLgAB'
+    'AAAAFAAAAAAADgAYABQAEAAMAAgABAAOAAAAFAAAABwAAADABAAA4AQAAAAFAAAEAAAAbWFpbgAA'
+    'AAAbAAAAiAQAAFwEAAA8BAAAHAQAAPwDAADYAwAArAMAAHgDAAA0AwAAFAMAAOACAACsAgAAjAIA'
+    'AFgCAAAkAgAABAIAANABAACcAQAAfAEAAEgBAAAUAQAA9AAAAMAAAACMAAAAWAAAACQAAAAEAAAA'
+    '7vv//wgAAAAMAAAAAQAAACQAAAABAAAAIwAAAAL9//8UAAAAAAAACxAAAAAUAAAAAwAAALDy//8B'
+    'AAAAIwAAAAIAAAAiAAAACQAAADL9//8UAAAAAAAAFRAAAAAUAAAAAgAAAODy//8BAAAAIgAAAAIA'
+    'AAAQAAAACAAAAGL9//8UAAAAAAAACxAAAAAUAAAAAwAAABDz//8BAAAAIQAAAAIAAAAgAAAACQAA'
+    'AJL9//8UAAAAAAAAFRAAAAAUAAAAAgAAAEDz//8BAAAAIAAAAAIAAAADAAAACAAAAMr8//8IAAAA'
+    'DAAAAAEAAAAfAAAAAQAAAB4AAADe/f//FAAAAAAAAAsQAAAAFAAAAAMAAACM8///AQAAAB4AAAAC'
+    'AAAAHQAAAAkAAAAO/v//FAAAAAAAABUQAAAAFAAAAAIAAAC88///AQAAAB0AAAACAAAADgAAAAgA'
+    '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';
+
 void main() {
   final Uint8List modelBytes = base64Decode(_addModelBase64);
+  final Uint8List typedModelBytes = base64Decode(_typedIoModelBase64);
 
   group('web CompiledModel sync API', () {
     test('sync factories throw UnsupportedError', () {
@@ -123,6 +215,56 @@ void main() {
         );
       }
       expect(callbackCount, 0);
+    });
+
+    test('CPU options LiteRT.js cannot apply throw before loading', () async {
+      for (final options in const [
+        CpuOptions(xnnPackFlags: 0),
+        CpuOptions(xnnPackWeightCachePath: '/w.bin'),
+        CpuOptions(kernelMode: CpuKernelMode.builtin),
+        CpuOptions(enableYnnpack: true),
+        CpuOptions(numThreads: 2, hintFullyDelegatedToSingleDelegate: true),
+      ]) {
+        await expectLater(
+          CompiledModel.fromBufferWithConfigAsync(
+            modelBytes,
+            config: CompiledModelConfig.cpu(cpuOptions: options),
+          ),
+          throwsUnsupportedError,
+          reason: '$options',
+        );
+      }
+      await expectLater(
+        CompiledModel.fromBufferWithConfigAsync(
+          modelBytes,
+          config: const CompiledModelConfig.cpu(
+            cpuOptions: CpuOptions(numThreads: -1),
+          ),
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('GPU options throw for a policy that tries WebGPU', () async {
+      for (final config in const [
+        CompiledModelConfig.auto(
+          gpuOptions: GpuOptions(priority: GpuPriority.low),
+        ),
+        CompiledModelConfig.gpuWithCpuFallback(
+          gpuOptions: GpuOptions(waitType: GpuWaitType.active),
+        ),
+        CompiledModelConfig.gpu(gpuOptions: GpuOptions(benchmarkMode: true)),
+      ]) {
+        await expectLater(
+          CompiledModel.fromBufferWithConfigAsync(modelBytes, config: config),
+          throwsUnsupportedError,
+          reason: '$config',
+        );
+      }
+    });
+
+    test('runtimeAbiVersion is native only', () {
+      expect(() => CompiledModel.runtimeAbiVersion, throwsUnsupportedError);
     });
   });
 
@@ -297,6 +439,162 @@ void main() {
   // whose WebGPU compile hangs on purpose (WASM compiles delegate to the
   // real, network-loaded runtime) and assert the watchdog semantics: bounded
   // fallback where one exists, untouched strict requests, no leaked model.
+  group('web CompiledModel typed I/O with LiteRT.js (network)', () {
+    late CompiledModel cm;
+
+    setUpAll(() async {
+      cm = await CompiledModel.fromBufferWithConfigAsync(
+        typedModelBytes,
+        config: const CompiledModelConfig.cpu(),
+      );
+    });
+
+    tearDownAll(() => cm.close());
+
+    // LiteRT.js lists the tensors in its own order, so the tests follow the
+    // types it reports.
+    const types = {
+      TensorType.int8,
+      TensorType.uint8,
+      TensorType.int16,
+      TensorType.uint16,
+      TensorType.int32,
+      TensorType.boolean,
+      TensorType.float32,
+      TensorType.float64,
+    };
+
+    int size(TensorType t) => switch (t) {
+      TensorType.int8 || TensorType.uint8 || TensorType.boolean => 1,
+      TensorType.int16 || TensorType.uint16 => 2,
+      TensorType.float64 => 8,
+      _ => 4,
+    };
+
+    /// `[0, 1, 2, 3]` as a [t] list (`[true, false, true, false]` for bool).
+    TypedData ramp(TensorType t) => switch (t) {
+      TensorType.int8 => Int8List.fromList([0, 1, 2, 3]),
+      TensorType.uint8 => Uint8List.fromList([0, 1, 2, 3]),
+      TensorType.int16 => Int16List.fromList([0, 1, 2, 3]),
+      TensorType.uint16 => Uint16List.fromList([0, 1, 2, 3]),
+      TensorType.int32 => Int32List.fromList([0, 1, 2, 3]),
+      TensorType.boolean => Uint8List.fromList([1, 0, 1, 0]),
+      TensorType.float32 => Float32List.fromList([0, 1, 2, 3]),
+      TensorType.float64 => Float64List.fromList([0, 1, 2, 3]),
+      _ => throw ArgumentError.value(t),
+    };
+
+    List<TypedData> inputs() => [for (final t in cm.inputTensorTypes) ramp(t)];
+
+    test('reports element types, shapes and byte sizes', () {
+      expect(cm.inputCount, types.length);
+      expect(cm.outputCount, types.length);
+      expect(cm.inputTensorTypes.toSet(), types);
+      expect(cm.outputTensorTypes.toSet(), types);
+      expect(cm.inputShapes, List.filled(types.length, [4]));
+      expect(cm.outputShapes, List.filled(types.length, [4]));
+      expect(cm.inputByteSizes, [
+        for (final t in cm.inputTensorTypes) 4 * size(t),
+      ]);
+      expect(cm.outputByteSizes, [
+        for (final t in cm.outputTensorTypes) 4 * size(t),
+      ]);
+    });
+
+    test('runTypedAsync reads and writes every element type', () async {
+      final outputs = await cm.runTypedAsync(inputs());
+      expect(outputs, hasLength(cm.outputCount));
+      for (var i = 0; i < outputs.length; i++) {
+        final t = cm.outputTensorTypes[i];
+        expect(_listKind(outputs[i]), _listKind(ramp(t)), reason: '$t');
+        expect(
+          outputs[i],
+          t == TensorType.boolean ? [0, 1, 0, 1] : [1, 3, 5, 7],
+          reason: '$t',
+        );
+      }
+    });
+
+    test('the Float32-only and sync paths refuse the model', () async {
+      await expectLater(
+        cm.runAsync([for (final _ in types) Float32List(4)]),
+        throwsUnsupportedError,
+      );
+      expect(() => cm.runTyped(inputs()), throwsUnsupportedError);
+    });
+
+    test('rejects the wrong list type, length or count', () async {
+      final int8 = cm.inputTensorTypes.indexOf(TensorType.int8);
+      final int32 = cm.inputTensorTypes.indexOf(TensorType.int32);
+      await expectLater(
+        cm.runTypedAsync(inputs()..[int8] = Uint8List(4)),
+        throwsArgumentError,
+      );
+      await expectLater(
+        cm.runTypedAsync(inputs()..[int32] = Int32List(3)),
+        throwsArgumentError,
+      );
+      await expectLater(
+        cm.runTypedAsync(inputs().sublist(1)),
+        throwsArgumentError,
+      );
+      // The model still runs after the rejected calls.
+      expect(await cm.runTypedAsync(inputs()), hasLength(types.length));
+    });
+
+    test('native-only runtime information throws UnsupportedError', () {
+      expect(cm.isNonCpuFullyAccelerated, isFalse);
+      expect(() => cm.lastInferenceDurationNanoseconds, throwsUnsupportedError);
+      expect(() => cm.delegationMetrics, throwsUnsupportedError);
+    });
+
+    test('buffer registration is checked and otherwise ignored', () {
+      cm.registerInputBuffer(0);
+      cm.registerOutputBuffer(types.length - 1);
+      cm.unregisterInputBuffer(0);
+      cm.unregisterOutputBuffer(types.length - 1);
+      expect(() => cm.registerInputBuffer(types.length), throwsRangeError);
+      expect(() => cm.unregisterOutputBuffer(-1), throwsRangeError);
+    });
+
+    test('runTypedAsync matches runAsync on a float32 model', () async {
+      final add = await CompiledModel.fromBufferAsync(modelBytes);
+      addTearDown(add.close);
+      expect(add.inputTensorTypes, [TensorType.float32]);
+      final len = add.inputByteSizes[0] ~/ 4;
+      final input = Float32List(len)..fillRange(0, len, 2.0);
+      final typed = await add.runTypedAsync([input]);
+      expect(typed.single, isA<Float32List>());
+      expect(typed.single, (await add.runAsync([input])).single);
+    });
+
+    test('CpuOptions.numThreads compiles and runs on WASM', () async {
+      final threaded = await CompiledModel.fromBufferWithConfigAsync(
+        modelBytes,
+        config: const CompiledModelConfig.cpu(
+          cpuOptions: CpuOptions(numThreads: 1),
+        ),
+      );
+      addTearDown(threaded.close);
+      final len = threaded.inputByteSizes[0] ~/ 4;
+      final out = await threaded.runAsync([
+        Float32List(len)..fillRange(0, len, 1.0),
+      ]);
+      expect(out[0][0], closeTo(3.0, 1e-6));
+    });
+
+    test('a closed model rejects the new members', () async {
+      final closed = await CompiledModel.fromBufferAsync(modelBytes);
+      closed.close();
+      expect(() => closed.registerInputBuffer(0), throwsStateError);
+      expect(() => closed.delegationMetrics, throwsStateError);
+      await expectLater(
+        closed.runTypedAsync([Float32List(8 * 8 * 3)]),
+        throwsStateError,
+      );
+    });
+  });
+
   group('web CompiledModel WebGPU compile watchdog (network)', () {
     late JSObject realRoot;
     final Duration savedWatchdog = cm_web.CompiledModel.debugGpuCompileWatchdog;
@@ -743,5 +1041,72 @@ void main() {
         ('wasm', null),
       ]);
     });
+
+    test('CpuOptions.numThreads reaches every compile', () async {
+      final threads = <(String, int?)>[];
+      final stub = JSObject();
+      stub.setProperty('Tensor'.toJS, realRoot.getProperty('Tensor'.toJS));
+      stub.setProperty(
+        'loadAndCompile'.toJS,
+        ((JSAny bytes, JSObject options) {
+          final accelerator =
+              (options.getProperty('accelerator'.toJS) as JSString).toDart;
+          final cpuOptions = options.getProperty<JSObject?>('cpuOptions'.toJS);
+          final numThreads = cpuOptions?.getProperty<JSNumber?>(
+            'numThreads'.toJS,
+          );
+          threads.add((accelerator, numThreads?.toDartInt));
+          if (accelerator == 'webgpu') {
+            return Future<JSObject>.error(StateError('stub: no WebGPU')).toJS;
+          }
+          return realRoot.callMethod<JSPromise<JSObject>>(
+            'loadAndCompile'.toJS,
+            bytes,
+            options,
+          );
+        }).toJS,
+      );
+      globalContext.setProperty('LiteRt'.toJS, stub);
+
+      (await cm_web.CompiledModel.fromBufferWithConfigAsync(
+        modelBytes,
+        config: const CompiledModelConfig.cpu(
+          cpuOptions: CpuOptions(numThreads: 1),
+        ),
+      )).close();
+      (await cm_web.CompiledModel.fromBufferWithConfigAsync(
+        modelBytes,
+        config: const CompiledModelConfig.gpuWithCpuFallback(
+          cpuOptions: CpuOptions(numThreads: 2),
+        ),
+      )).close();
+      (await cm_web.CompiledModel.fromBufferWithConfigAsync(
+        modelBytes,
+        config: const CompiledModelConfig.cpu(),
+      )).close();
+      expect(threads, [
+        ('wasm', 1),
+        ('webgpu', 2),
+        ('wasm', 2),
+        ('wasm', null),
+      ]);
+    });
   });
 }
+
+/// The typed list interface [d] implements. Compared instead of
+/// `runtimeType`, which is a private view class (such as `_Int32ArrayView`)
+/// when the list is a view on a larger buffer.
+String _listKind(TypedData d) => switch (d) {
+  Int8List() => 'Int8List',
+  Uint8List() => 'Uint8List',
+  Int16List() => 'Int16List',
+  Uint16List() => 'Uint16List',
+  Int32List() => 'Int32List',
+  Uint32List() => 'Uint32List',
+  Int64List() => 'Int64List',
+  Uint64List() => 'Uint64List',
+  Float32List() => 'Float32List',
+  Float64List() => 'Float64List',
+  _ => d.runtimeType.toString(),
+};

@@ -165,10 +165,10 @@ dependencies {
 // play-services-litert.
 //
 // Only the .so files are extracted, so the AARs' LICENSE and
-// THIRD_PARTY_NOTICE.txt (identical in litert and litert-gpu 2.3.2) ship
+// THIRD_PARTY_NOTICE.txt (identical in litert and litert-gpu 2.4.1) ship
 // byte-for-byte in android/licenses/litert-<version>/ instead. When this
 // version changes, replace that folder with the new AAR's two files.
-val litertNextVersion = "2.3.2"
+val litertNextVersion = "2.4.1"
 
 // The GPU accelerator is bundled by default. Apps that do not use it can set
 // flutterLitert.bundleGpuAccelerator=false in android/gradle.properties.

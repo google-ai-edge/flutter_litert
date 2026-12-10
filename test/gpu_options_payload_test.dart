@@ -6,7 +6,8 @@ import 'package:flutter_litert/src/compiled_model/compiled_model_native.dart'
     show
         buildGpuOptionsPayload,
         checkGpuBackendSupported,
-        prepareGpuCompilationCache;
+        prepareGpuCompilationCache,
+        usesDedicatedAndroidOpenGlEnvironment;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -407,6 +408,60 @@ void main() {
           ),
         ),
       );
+    });
+
+    test('Android OpenGL GPU compiles use a dedicated shared environment', () {
+      for (final accelerators in const [
+        {Accelerator.gpu},
+        {Accelerator.gpu, Accelerator.cpu},
+      ]) {
+        expect(
+          usesDedicatedAndroidOpenGlEnvironment(
+            accelerators: accelerators,
+            gpuBackend: GpuBackend.openGl,
+            isAndroid: true,
+          ),
+          isTrue,
+          reason: '$accelerators on Android with OpenGL',
+        );
+        for (final backend in const [GpuBackend.auto, GpuBackend.openCl]) {
+          expect(
+            usesDedicatedAndroidOpenGlEnvironment(
+              accelerators: accelerators,
+              gpuBackend: backend,
+              isAndroid: true,
+            ),
+            isFalse,
+            reason: '$accelerators on Android with $backend',
+          );
+        }
+        expect(
+          usesDedicatedAndroidOpenGlEnvironment(
+            accelerators: accelerators,
+            gpuBackend: GpuBackend.openGl,
+            isAndroid: false,
+          ),
+          isFalse,
+          reason: '$accelerators off Android with OpenGL',
+        );
+      }
+
+      // CPU fallbacks and non-GPU policies stay on the default environment.
+      for (final accelerators in const [
+        {Accelerator.cpu},
+        {Accelerator.npu},
+        {Accelerator.npu, Accelerator.cpu},
+      ]) {
+        expect(
+          usesDedicatedAndroidOpenGlEnvironment(
+            accelerators: accelerators,
+            gpuBackend: GpuBackend.openGl,
+            isAndroid: true,
+          ),
+          isFalse,
+          reason: '$accelerators without GPU',
+        );
+      }
     });
   });
 

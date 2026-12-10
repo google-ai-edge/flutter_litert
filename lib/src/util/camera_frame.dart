@@ -215,12 +215,13 @@ class CameraFrame {
 /// not expose the expected shape; this is an acceptable tradeoff vs. either
 /// adding a `camera` dep here or asking every caller to write a plane mapper.
 ///
-/// When [isBgra] is null, a desktop single-plane frame's byte order comes from
-/// the image's `format.raw`: `'BGRA'` selects BGRA and `'RGBA'` selects RGBA.
-/// camera_desktop 2.x reports `'BGRA'` on every desktop platform, while 1.x
-/// reported `'RGBA'` on Linux and Windows. Any other value, including a missing
-/// `format` or a non-string `raw`, falls back to BGRA on macOS and RGBA
-/// elsewhere. An explicit [isBgra] always wins.
+/// When [isBgra] is null, a single-plane frame's byte order comes from the
+/// image's `format.raw`: `'BGRA'` selects BGRA, and `'RGBA'` or `'rgba8888'`
+/// selects RGBA. camera_desktop 2.x reports `'BGRA'` on every desktop
+/// platform, camera_desktop 1.x reported `'RGBA'` on Linux and Windows, and
+/// camera_web 0.3.6+ reports `'rgba8888'`. Any other value, including a
+/// missing `format` or a non-string `raw`, falls back to BGRA on macOS and
+/// RGBA elsewhere. An explicit [isBgra] always wins.
 ///
 /// See [prepareCameraFrame] for parameter semantics.
 CameraFrame? prepareCameraFrameFromImage(
@@ -263,7 +264,7 @@ bool _defaultIsBgra(dynamic cameraImage) {
   }
   return switch (raw) {
     'BGRA' => true,
-    'RGBA' => false,
+    'RGBA' || 'rgba8888' => false,
     _ => defaultTargetPlatform == TargetPlatform.macOS,
   };
 }

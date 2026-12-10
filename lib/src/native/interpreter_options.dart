@@ -21,6 +21,8 @@ import 'package:quiver/check.dart';
 import '../bindings/bindings.dart';
 import '../bindings/tensorflow_lite_bindings_generated.dart';
 import 'delegate.dart';
+import 'error_reporter.dart';
+import 'tflite_status.dart';
 import '../custom_ops/transpose_conv_bias.dart';
 
 final class _CustomOpConfiguration {
@@ -45,6 +47,7 @@ class InterpreterOptions {
   bool _deleted = false;
   bool _hasDelegate = false;
   bool _hasMediaPipeCustomOps = false;
+  bool _cancellable = false;
   int? _threads;
 
   Pointer<TfLiteInterpreterOptions> get base => _options;
@@ -72,6 +75,8 @@ class InterpreterOptions {
       calloc.free(name);
     }
     _customOpNames.clear();
+    interpreterOptionsErrorReporter[this]?.release();
+    interpreterOptionsErrorReporter[this] = null;
     _deleted = true;
   }
 
@@ -80,6 +85,78 @@ class InterpreterOptions {
     checkState(!_deleted, message: 'InterpreterOptions already deleted.');
     _threads = threads;
     tfliteBinding.TfLiteInterpreterOptionsSetNumThreads(_options, threads);
+  }
+
+  /// Whether interpreters created from these options can cancel in-flight
+  /// invocations with `Interpreter.cancel` and `SignatureRunner.cancel`.
+  ///
+  /// Mirrors `InterpreterApi.Options.isCancellable()` in the official Java
+  /// API. Defaults to false, as in the C API.
+  bool get cancellable => _cancellable;
+
+  /// Enables or disables cancellation of in-flight invocations with
+  /// `Interpreter.cancel` and `SignatureRunner.cancel`.
+  ///
+  /// Mirrors `TfLiteInterpreterOptionsEnableCancellation` in the TensorFlow
+  /// Lite C API (`c_api.h`): "By default it is disabled and calling to
+  /// `TfLiteInterpreterCancel` will return kTfLiteError." The Java
+  /// equivalent is `InterpreterApi.Options.setCancellable`.
+  ///
+  /// Set this before creating the interpreter.
+  set cancellable(bool value) {
+    checkState(!_deleted, message: 'InterpreterOptions already deleted.');
+    checkTfLiteStatus(
+      'TfLiteInterpreterOptionsEnableCancellation',
+      tfliteBinding.TfLiteInterpreterOptionsEnableCancellation(_options, value),
+    );
+    _cancellable = value;
+  }
+
+  /// The callback that receives error messages from interpreters created
+  /// from these options, or null for the runtime's default reporter.
+  void Function(String message)? get errorReporter =>
+      interpreterOptionsErrorReporter[this]?.callback;
+
+  /// Sets a custom error reporter for interpreters created from these
+  /// options.
+  ///
+  /// Mirrors `TfLiteInterpreterOptionsSetErrorReporter` in the TensorFlow Lite
+  /// C API (`c_api.h`): "Sets a custom error reporter for interpreter
+  /// execution." Without one, the runtime's default reporter writes errors to
+  /// stderr (logcat on Android). Setting null restores that default.
+  ///
+  /// The C API calls the reporter synchronously with a printf-style format and
+  /// arguments. flutter_litert formats the message natively and delivers the
+  /// finished string to [errorReporter] asynchronously, in order, on the
+  /// isolate that set it, even when the interpreter runs on another isolate
+  /// (for example through `IsolateInterpreter`). So the failing call returns
+  /// (or throws) before the callback sees its message. Messages are delivered
+  /// while the options or any interpreter created from them is alive;
+  /// messages still queued when the last of them is closed are dropped.
+  ///
+  /// Errors raised while the model is loaded, before the interpreter exists,
+  /// still go to the default reporter. Set this before creating the
+  /// interpreter.
+  ///
+  /// Throws an [UnsupportedError] when flutter_litert's native helper library
+  /// is not available on this platform.
+  set errorReporter(void Function(String message)? reporter) {
+    checkState(!_deleted, message: 'InterpreterOptions already deleted.');
+    _setErrorReporterHandle(
+      reporter == null ? null : ErrorReporterHandle(reporter),
+    );
+  }
+
+  /// Installs [handle] as these options' error reporter and takes over the
+  /// caller's reference to it, releasing the handle it replaces.
+  void _setErrorReporterHandle(ErrorReporterHandle? handle) {
+    tfliteBinding.TfLiteInterpreterOptionsSetErrorReporter(
+      _options,
+      handle == null ? nullptr : handle.reporter.cast(),
+      handle == null ? nullptr : handle.userData,
+    );
+    interpreterOptionsErrorReporter[this]?.release();
+    interpreterOptionsErrorReporter[this] = handle;
   }
 
   /// Adds delegate to Interpreter Options
@@ -167,13 +244,24 @@ class InterpreterOptions {
   /// Creates equivalent options without hardware delegates.
   ///
   /// Used when interpreter creation cannot apply a configured delegate. CPU
-  /// fallback must retain thread tuning and custom-op registrations rather
-  /// than retrying with an empty options object.
+  /// fallback must retain thread tuning, cancellation, the error reporter and
+  /// custom-op registrations rather than retrying with an empty options
+  /// object.
+  ///
+  /// The copy shares this object's error-reporter listener (it holds its own
+  /// reference) instead of opening a second one.
   InterpreterOptions copyWithoutDelegates() {
     checkState(!_deleted, message: 'InterpreterOptions already deleted.');
     final copy = InterpreterOptions();
     final threads = _threads;
     if (threads != null) copy.threads = threads;
+    if (_cancellable) copy.cancellable = true;
+    // Share the listener rather than opening a second one. An interpreter
+    // created from the copy reports to the copy's listener, and Interpreter
+    // deletes the copy straight after creating it. Interpreter retains the
+    // listener of the original options, so both must be the same listener.
+    final handle = interpreterOptionsErrorReporter[this];
+    if (handle != null) copy._setErrorReporterHandle(handle..retain());
     if (_hasMediaPipeCustomOps) copy.addMediaPipeCustomOps();
     for (final customOp in _customOps) {
       copy.addCustomOp(

@@ -22,10 +22,10 @@
 //
 // ABI: `LiteRtAcceleratorDefV1` is declared ABI-stable by LiteRT
 // (litert/c/internal/litert_accelerator_def.h, LiteRtAbiHeader +
-// static_asserts). The layout below matches LiteRT v2.3.x, the release the
-// bundled iOS runtime (v2.3.2 source build) and Metal accelerator (v2.3.0
-// prebuilt) come from, and is guarded by the same static_asserts plus the
-// runtime check upstream applies, LITERT_ABI_IS_COMPATIBLE(def, 1, 0).
+// static_asserts). The layout below matches LiteRT v2.3.x and v2.4.x (the
+// bundled iOS runtime and Metal accelerator are Google's 2.4.1 builds) and is
+// guarded by the same static_asserts plus the runtime check upstream applies,
+// LITERT_ABI_IS_COMPATIBLE(def, 1, 0).
 //
 // CocoaPods compiles this file via the podspec's Classes/** source glob;
 // SwiftPM compiles it through the Sources/flutter_litert_gpu_shim forwarder

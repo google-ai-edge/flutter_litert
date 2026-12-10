@@ -5,6 +5,8 @@
 
 import 'dart:typed_data';
 
+import '../custom_allocation_flags.dart';
+import 'custom_allocation.dart';
 import 'interpreter_options.dart';
 import 'signature_runner.dart';
 import 'tensor.dart';
@@ -14,6 +16,16 @@ class Interpreter {
   /// Returns the LiteRT runtime version string.
   static String get version => throw UnsupportedError(
     'Interpreter.version is not supported on this platform',
+  );
+
+  /// The major version of the model file schema the runtime supports.
+  static int get schemaVersion => throw UnsupportedError(
+    'Interpreter.schemaVersion is not supported on this platform',
+  );
+
+  /// The version of the TensorFlow Lite Extension APIs.
+  static String get extensionApisVersion => throw UnsupportedError(
+    'Interpreter.extensionApisVersion is not supported on this platform',
   );
 
   int get lastInferenceDurationMicroseconds => throw UnsupportedError(
@@ -84,6 +96,21 @@ class Interpreter {
     'Interpreter.invoke is not supported on this platform',
   );
 
+  /// Requests cancellation of the in-flight [invoke].
+  bool cancel() => throw UnsupportedError(
+    'Interpreter.cancel is not supported on this platform',
+  );
+
+  /// The number of input tensors of the model.
+  int get inputTensorCount => throw UnsupportedError(
+    'Interpreter.inputTensorCount is not supported on this platform',
+  );
+
+  /// The number of output tensors of the model.
+  int get outputTensorCount => throw UnsupportedError(
+    'Interpreter.outputTensorCount is not supported on this platform',
+  );
+
   /// Run for single input and output
   void run(Object input, Object output) => throw UnsupportedError(
     'Interpreter.run is not supported on this platform',
@@ -136,6 +163,31 @@ class Interpreter {
     'Interpreter.getOutputIndex is not supported on this platform',
   );
 
+  /// The interpreter-wide tensor index of the input at [inputIndex],
+  /// mirroring `TfLiteInterpreterGetInputTensorIndex` in the TensorFlow Lite
+  /// C API. Throws an [UnsupportedError] on this platform.
+  int getInputTensorIndex(int inputIndex) => throw UnsupportedError(
+    'Interpreter.getInputTensorIndex is not supported on this platform',
+  );
+
+  /// The interpreter-wide tensor index of the output at [outputIndex],
+  /// mirroring `TfLiteInterpreterGetOutputTensorIndex` in the TensorFlow Lite
+  /// C API. Throws an [UnsupportedError] on this platform.
+  int getOutputTensorIndex(int outputIndex) => throw UnsupportedError(
+    'Interpreter.getOutputTensorIndex is not supported on this platform',
+  );
+
+  /// Makes a tensor use [allocation] as its buffer, mirroring
+  /// `TfLiteInterpreterSetCustomAllocationForTensor` in the TensorFlow Lite C
+  /// API. Throws an [UnsupportedError] on this platform.
+  void setCustomAllocationForTensor(
+    int tensorIndex,
+    CustomAllocation allocation, {
+    int flags = CustomAllocationFlags.none,
+  }) => throw UnsupportedError(
+    'Interpreter.setCustomAllocationForTensor is not supported on this platform',
+  );
+
   /// Sets every variable tensor to zero on native platforms; it does not
   /// restore values from the `.tflite` file. Throws [UnsupportedError] here.
   void resetVariableTensors() => throw UnsupportedError(
@@ -183,4 +235,13 @@ class Interpreter {
       throw UnsupportedError(
         'Interpreter.getSignatureRunner is not supported on this platform',
       );
+
+  /// Runs model inference on the signature identified by [signatureKey].
+  void runSignature(
+    Map<String, Object> inputs,
+    Map<String, Object> outputs, [
+    String? signatureKey,
+  ]) => throw UnsupportedError(
+    'Interpreter.runSignature is not supported on this platform',
+  );
 }

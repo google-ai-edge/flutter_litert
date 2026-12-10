@@ -226,16 +226,22 @@ String _jsString(String s) {
   return '"$escaped"';
 }
 
-/// Calls `LiteRt.loadAndCompile(bytes, {accelerator, gpuOptions})`.
+/// Calls `LiteRt.loadAndCompile(bytes, {accelerator, gpuOptions,
+/// cpuOptions})`.
 ///
 /// [gpuPrecision] (`'fp16'` or `'fp32'`) is sent as `gpuOptions.precision`,
 /// which LiteRT.js forwards to its WebGPU delegate. When it is null no
 /// `gpuOptions` are sent, and the delegate picks fp16 if the GPU supports it
 /// and fp32 otherwise.
+///
+/// [numThreads] is sent as `cpuOptions.numThreads` (LiteRT.js 2.6.0
+/// `CpuOptions`). When it is null no `cpuOptions` are sent, and LiteRT.js
+/// uses its default thread count.
 Future<CompiledModelJS> loadAndCompile(
   Uint8List bytes, {
   String accelerator = 'wasm',
   String? gpuPrecision,
+  int? numThreads,
 }) async {
   final root = _liteRtRoot;
   if (root == null) {
@@ -247,6 +253,9 @@ Future<CompiledModelJS> loadAndCompile(
   options['accelerator'] = accelerator.toJS;
   if (gpuPrecision != null) {
     options['gpuOptions'] = JSObject()..['precision'] = gpuPrecision.toJS;
+  }
+  if (numThreads != null) {
+    options['cpuOptions'] = JSObject()..['numThreads'] = numThreads.toJS;
   }
   final JSPromise<CompiledModelJS> promise = root
       .callMethod<JSPromise<CompiledModelJS>>(
@@ -289,4 +298,52 @@ LiteRtTensorJS makeInputTensor(Float32List data, List<int> shape) {
   final tensorCtor = root['Tensor'] as JSFunction;
   final shapeJs = (Int32List.fromList(shape)).toJS;
   return tensorCtor.callAsConstructor<LiteRtTensorJS>(data.toJS, shapeJs);
+}
+
+/// Constructs a CPU/RAM-backed input tensor of element type [dtype]:
+/// `new LiteRt.Tensor(typedArray, shape, dtype)`.
+///
+/// [dtype] is a LiteRT.js 2.6.0 `DType` name (`'int32'`, `'bool'`, ...).
+/// Passing it keeps a [Uint8List] for a `bool` tensor from being read as
+/// `uint8`.
+LiteRtTensorJS makeTypedInputTensor(
+  TypedData data,
+  List<int> shape,
+  String dtype,
+) {
+  final root = _liteRtRoot;
+  if (root == null) {
+    throw StateError('LiteRt is not loaded on window.');
+  }
+  final tensorCtor = root['Tensor'] as JSFunction;
+  final shapeJs = (Int32List.fromList(shape)).toJS;
+  final JSAny array = switch (data) {
+    Float32List d => d.toJS,
+    Float64List d => d.toJS,
+    Int8List d => d.toJS,
+    Uint8List d => d.toJS,
+    Int16List d => d.toJS,
+    Uint16List d => d.toJS,
+    Int32List d => d.toJS,
+    Uint32List d => d.toJS,
+    _ => throw UnsupportedError(
+      '${data.runtimeType} cannot be passed to LiteRT.js.',
+    ),
+  };
+  return tensorCtor.callAsConstructor<LiteRtTensorJS>(
+    array,
+    shapeJs,
+    dtype.toJS,
+  );
+}
+
+/// A copy of the bytes of [typedArray], a JS TypedArray of any element type.
+Uint8List copyTypedArrayBytes(JSAny typedArray) {
+  final view = typedArray as JSObject;
+  final buffer = view['buffer'] as JSArrayBuffer;
+  final offset = (view['byteOffset'] as JSNumber).toDartInt;
+  final length = (view['byteLength'] as JSNumber).toDartInt;
+  final bytes = (globalContext['Uint8Array'] as JSFunction)
+      .callAsConstructor<JSUint8Array>(buffer, offset.toJS, length.toJS);
+  return Uint8List.fromList(bytes.toDart);
 }

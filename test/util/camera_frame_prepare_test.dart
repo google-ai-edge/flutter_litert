@@ -315,6 +315,20 @@ void main() {
       }
     });
 
+    test("'rgba8888' decodes as RGBA on every desktop platform", () {
+      // camera_web 0.3.6+ emits raw: 'rgba8888' for browser canvas frames;
+      // on macOS browsers the host platform default would otherwise pick BGRA
+      // and swap red and blue.
+      for (final p in desktops) {
+        debugDefaultTargetPlatformOverride = p;
+        expect(
+          decode(const _FakeImageFormat('rgba8888')),
+          CameraFrameConversion.rgba2bgr,
+          reason: '$p',
+        );
+      }
+    });
+
     test('an explicit isBgra overrides format.raw', () {
       // Each case runs on a platform whose default agrees with format.raw, so
       // only the explicit argument can produce the expected conversion.
@@ -327,6 +341,10 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       expect(
         decode(const _FakeImageFormat('RGBA'), isBgra: true),
+        CameraFrameConversion.bgra2bgr,
+      );
+      expect(
+        decode(const _FakeImageFormat('rgba8888'), isBgra: true),
         CameraFrameConversion.bgra2bgr,
       );
     });

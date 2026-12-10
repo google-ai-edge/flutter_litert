@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../custom_allocation_flags.dart';
+import 'custom_allocation.dart';
 import 'interpreter_options.dart';
 import 'js_interop/model_tensor_info.dart';
 import 'js_interop/tflite_js.dart';
@@ -26,6 +28,20 @@ class Interpreter {
 
   /// Returns the TFLite web runtime version string.
   static String get version => tflite_version.version;
+
+  /// Not supported on web: TFLite.js does not expose the model schema
+  /// version. See the native `Interpreter.schemaVersion`.
+  static int get schemaVersion => throw UnsupportedError(
+    'Interpreter.schemaVersion is not supported on web. '
+    'TFLite.js does not expose TfLiteSchemaVersion.',
+  );
+
+  /// Not supported on web: TFLite.js and LiteRT.js do not expose the
+  /// Extension APIs version. See the native `Interpreter.extensionApisVersion`.
+  static String get extensionApisVersion => throw UnsupportedError(
+    'Interpreter.extensionApisVersion is not supported on web. '
+    'The JS runtimes do not expose TfLiteExtensionApisVersion.',
+  );
 
   List<Tensor>? _inputTensors;
   List<Tensor>? _outputTensors;
@@ -113,6 +129,17 @@ class Interpreter {
 
   /// No-op on web (inference is done through run/runForMultipleInputs).
   void invoke() {}
+
+  /// Always returns false on web: TFLite.js runs each inference to
+  /// completion and has no cancellation API, so there is nothing to cancel.
+  /// Mirrors the native result when cancellation is not enabled.
+  bool cancel() => false;
+
+  /// The number of input tensors of the model.
+  int get inputTensorCount => getInputTensors().length;
+
+  /// The number of output tensors of the model.
+  int get outputTensorCount => _model.outputs.length;
 
   /// Run inference for single input and output.
   void run(Object input, Object output) {
@@ -279,6 +306,31 @@ class Interpreter {
     throw ArgumentError("'$opName' is not a valid output name.");
   }
 
+  /// The interpreter-wide tensor index of the input at [inputIndex],
+  /// mirroring `TfLiteInterpreterGetInputTensorIndex` in the TensorFlow Lite
+  /// C API. Throws an [UnsupportedError] on web.
+  int getInputTensorIndex(int inputIndex) => throw UnsupportedError(
+    'Interpreter.getInputTensorIndex is not supported on web',
+  );
+
+  /// The interpreter-wide tensor index of the output at [outputIndex],
+  /// mirroring `TfLiteInterpreterGetOutputTensorIndex` in the TensorFlow Lite
+  /// C API. Throws an [UnsupportedError] on web.
+  int getOutputTensorIndex(int outputIndex) => throw UnsupportedError(
+    'Interpreter.getOutputTensorIndex is not supported on web',
+  );
+
+  /// Makes a tensor use [allocation] as its buffer, mirroring
+  /// `TfLiteInterpreterSetCustomAllocationForTensor` in the TensorFlow Lite C
+  /// API. Throws an [UnsupportedError] on web.
+  void setCustomAllocationForTensor(
+    int tensorIndex,
+    CustomAllocation allocation, {
+    int flags = CustomAllocationFlags.none,
+  }) => throw UnsupportedError(
+    'Interpreter.setCustomAllocationForTensor is not supported on web',
+  );
+
   /// No-op on web.
   void resetVariableTensors() {}
 
@@ -388,4 +440,15 @@ class Interpreter {
         'Interpreter.getSignatureRunner is not supported on web. '
         'On-device training requires a native platform.',
       );
+
+  /// Not supported on web: the TFLite.js interpreter has no signature API.
+  /// On web, LiteRT.js runs signatures through `CompiledModel`. See the native
+  /// `Interpreter.runSignature`.
+  void runSignature(
+    Map<String, Object> inputs,
+    Map<String, Object> outputs, [
+    String? signatureKey,
+  ]) => throw UnsupportedError(
+    'Interpreter.runSignature is not supported on web.',
+  );
 }
