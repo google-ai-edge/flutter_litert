@@ -8,7 +8,7 @@
 > the un-deprecation of the Interpreter delegates. See [CHANGELOG.md](../CHANGELOG.md)
 > for what the package does now.
 >
-> **Since 4.0.0** the Android `Interpreter` runs on the same LiteRT 2.3.2 `libLiteRt.so`
+> **Since 4.0.0** the Android `Interpreter` runs on the same LiteRT `libLiteRt.so` (2.4.1 now)
 > as `CompiledModel` and has no GPU delegate: `GpuDelegateV2` was removed, and Android
 > GPU is `CompiledModel` only. The Interpreter GPU measurements below were taken on
 > macOS and the iOS simulator (Metal). The `CompiledModel` dynamic-output findings still

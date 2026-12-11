@@ -119,11 +119,21 @@
       "cwd": ".",
       "files": [
         "test/compiled_model_smoke_test.dart",
+        "test/native/interpreter_cancellation_test.dart",
+        "test/native/interpreter_api_parity_test.dart",
+        "test/native/interpreter_info_test.dart",
+        "test/native/xnnpack_weights_cache_test.dart",
+        "test/native/interpreter_error_reporter_test.dart",
+        "test/native/interpreter_custom_allocation_test.dart",
         "test/util/camera_frame_prepare_test.dart",
         "test/util/camera_frame_test.dart",
         "test/util/camera_frame_rpc_test.dart",
         "test/util/yuv_conversion_test.dart",
-        "test/util/cover_fit_transform_test.dart"
+        "test/util/cover_fit_transform_test.dart",
+        "test/model_loading/model_core_additions_test.dart",
+        "test/model_loading/model_errors_test.dart",
+        "test/model_loading/model_loading_purity_test.dart",
+        "test/model_loading/model_usage_scanner_test.dart"
       ],
       "test_on": ["vm", "dart-vm", "windows"],
       "batch": true,
@@ -151,7 +161,10 @@
         "test/util/camera_frame_prepare_test.dart",
         "test/util/camera_frame_test.dart",
         "test/util/yuv_conversion_test.dart",
-        "test/util/cover_fit_transform_test.dart"
+        "test/util/cover_fit_transform_test.dart",
+        "test/model_loading/model_core_additions_test.dart",
+        "test/model_loading/model_errors_test.dart",
+        "test/model_loading/model_usage_scanner_test.dart"
       ],
       "test_on": ["browser", "chrome", "js", "blink"],
       "batch": true,
@@ -173,6 +186,7 @@
         "example/integration_test/compiled_model_test.dart",
         "example/integration_test/macos_gpu_cache_test.dart",
         "example/integration_test/interpreter_coexistence_test.dart",
+        "example/integration_test/interpreter_error_reporter_test.dart",
         "example/integration_test/metal_delegate_test.dart",
         "example/integration_test/xnnpack_delegate_test.dart",
         "example/integration_test/coreml_delegate_test.dart"
@@ -193,7 +207,8 @@
       "cwd": "example",
       "files": [
         "example/integration_test/compiled_model_test.dart",
-        "example/integration_test/interpreter_coexistence_test.dart"
+        "example/integration_test/interpreter_coexistence_test.dart",
+        "example/integration_test/interpreter_error_reporter_test.dart"
       ],
       "command": ["xvfb-run", "-a", "flutter", "test", "{file}", "-d", "linux", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 20,
@@ -211,7 +226,8 @@
       "cwd": "example",
       "files": [
         "example/integration_test/compiled_model_test.dart",
-        "example/integration_test/interpreter_coexistence_test.dart"
+        "example/integration_test/interpreter_coexistence_test.dart",
+        "example/integration_test/interpreter_error_reporter_test.dart"
       ],
       "command": ["flutter", "test", "{file}", "-d", "windows", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 20,
@@ -315,7 +331,8 @@
       "env": {"ANDROID_TEST_LAUNCH_ATTEMPTS": "2", "ANDROID_TEST_ATTEMPTS": "1", "ANDROID_TEST_LOG_DIR": "{logdir}"},
       "files": [
         "example/integration_test/compiled_model_test.dart",
-        "example/integration_test/interpreter_coexistence_test.dart"
+        "example/integration_test/interpreter_coexistence_test.dart",
+        "example/integration_test/interpreter_error_reporter_test.dart"
       ],
       "command": ["bash", "../scripts/android_flutter_test.sh", "{file}", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 30,

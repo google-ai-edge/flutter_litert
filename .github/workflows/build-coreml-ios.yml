@@ -35,8 +35,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 360
     env:
-      TF_VERSION: v2.21.0
-      EXPECTED_TF_VERSION: 2.21.0
+      TF_VERSION: v2.22.0
+      EXPECTED_TF_VERSION: 2.22.0
+      # TF v2.22.0 raised TFL_MINIMUM_OS_VERSION (tensorflow/lite/ios/ios.bzl)
+      # from 12.0 to 15.0, the plugin's own iOS floor; the compare accepts it.
+      EXPECTED_MIN_OS: '15.0'
       BAZEL_VERSION: 7.7.0
       REF_ZIP_URL: https://github.com/google-ai-edge/flutter_litert/releases/download/coreml-ios-v1.2.0/TensorFlowLiteCCoreML-spm.xcframework.zip
 
@@ -90,11 +93,23 @@ jobs:
       - name: Patch apple_support so Objective-C compiles get the Xcode env
         run: sh scripts/patch_tf_apple_support.sh ~/tf-src
 
+      # TF v2.22.0 (rules_python 2.2.0, bootstrap_impl=script): rules_apple's
+      # tools must use rules_python's py_binary. See the script.
+      - name: Patch rules_apple so its Python tools use rules_python
+        run: sh scripts/patch_tf_rules_apple.sh ~/tf-src
+
+      # TF v2.22.0's ios.bzl loads apple_static_xcframework from a
+      # Google-internal label, so //tensorflow/lite/ios does not load.
+      - name: Point ios.bzl at rules_apple's apple_static_xcframework
+        run: sh scripts/patch_tf_ios_bzl.sh ~/tf-src
+
       - name: Apply flutter_litert Core ML patches
         run: |
           cd ~/tf-src
           git apply --verbose "$GITHUB_WORKSPACE/patches/coreml_mean_padding.patch"
-          git apply --unidiff-zero --verbose \
+          # Full-context patch: a zero-context one landed hunks in the
+          # wrong methods at v2.22.0 and still applied "cleanly".
+          git apply --verbose \
             "$GITHUB_WORKSPACE/patches/litert_coreml_npu_ios.patch"
 
           echo "=== verify the hunk landed ==="
@@ -149,7 +164,7 @@ jobs:
           # BUILD.apple -> BUILD for every path in APPLE_BAZEL_FILES, which includes
           # tensorflow/lite/ios/BUILD. Without it bazel reports
           # "no such package 'tensorflow/lite/ios': BUILD file not found", because
-          # v2.20.0 and v2.21.0 ship only BUILD.apple there.
+          # v2.20.0 to v2.22.0 ship only BUILD.apple there.
           PYTHON_BIN_PATH=$(which python3) \
           TF_NEED_CUDA=0 TF_NEED_ROCM=0 TF_NEED_TENSORRT=0 \
           TF_CONFIGURE_IOS=1 CC_OPT_FLAGS="-march=native" \
@@ -172,6 +187,11 @@ jobs:
           mkdir -p ~/cm-build/device
           unzip -o bazel-bin/tensorflow/lite/ios/TensorFlowLiteCCoreML_framework.zip \
             -d ~/cm-build/device/
+
+      # Proof in the log: whether the resolved rules_cc still needs the
+      # apple_support patch.
+      - name: Show the rules_cc the build used
+        run: sh scripts/show_tf_apple_deps.sh ~/tf-src
 
       - name: Clean Bazel cache before next build
         run: |

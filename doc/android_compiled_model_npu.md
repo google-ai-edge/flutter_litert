@@ -16,14 +16,17 @@ own physical-device correctness matrix.
 
 The physical validation below (July 30 and August 1, 2026) ran LiteRT Next
 2.1.6 with QAIRT 2.47.0.260601 JIT libraries, and its figures are attributed to
-that version. flutter_litert 4.0.0 bundles LiteRT 2.3.2
-(`litertNextVersion` in `android/build.gradle.kts`). The vendor JIT runtime must
-match the bundled version, so 4.0.0 builds need the 2.3.2 compiler and dispatch
-plugins from Google Maven (`com.google.ai.edge.litert:litert-npu-runtime-qualcomm`)
-together with QAIRT 2.50.0.260828, the version LiteRT 2.3.2 pins. The library
-names are unchanged. A runtime prepared for flutter_litert 3.10.x (LiteRT 2.2.0,
-QAIRT 2.47.0.260601) must be rebuilt. On 2.3.2 the Galaxy S23 matrix found a
-regression in the two selfie segmentation models; see
+that version. flutter_litert bundles LiteRT 2.4.1 (`litertNextVersion` in
+`android/build.gradle.kts`); 4.0.0 to 4.3.0 bundled LiteRT 2.3.2. The vendor
+JIT runtime must match the bundled version, so builds need the 2.4.1 compiler
+and dispatch plugins from Google Maven
+(`com.google.ai.edge.litert:litert-npu-runtime-qualcomm`) together with QAIRT
+2.52.0.261104, the version LiteRT 2.4.1 pins. The library names are unchanged,
+but LiteRT 2.4.0 versioned the C ABIs between the runtime and these plugins,
+so a runtime prepared for LiteRT 2.3.2 (QAIRT 2.50.0.260828) or for
+flutter_litert 3.10.x (LiteRT 2.2.0, QAIRT 2.47.0.260601) must be rebuilt. On
+2.3.2 the Galaxy S23 matrix found a regression in the two selfie segmentation
+models, not yet re-run on 2.4.1; see
 [Known issue](#known-issue-selfie-segmentation-on-litert-232-galaxy-s23).
 
 The ordinary package requires minSdk 24 since 4.0.0 (the bundled `libLiteRt.so` requires API 24)
@@ -137,10 +140,10 @@ The v75 filenames change together for another supported HTP generation. Gradle
 accepts v69, v73, v75, v79, or v81, requires one matching Skel/Stub pair, and
 rejects incomplete or competing LiteRT vendor libraries.
 
-The QAIRT 2.50.0.260828 SDK archive is approximately 2.6 GB. Each delivered
+The QAIRT 2.52.0.261104 SDK archive is approximately 3.0 GB. Each delivered
 generation has nine NPU files (seven from QAIRT, two from the Maven AAR)
-totaling about 110 MB; the prepared three-generation feature root is about
-330 MB, but Play delivers only one module. The manual CI workflow downloads the
+totaling about 117 MB; the prepared three-generation feature root is about
+350 MB, but Play delivers only one module. The manual CI workflow downloads the
 AAR and the QAIRT archive, verifies their SHA-256 digests, extracts only the 21
 QAIRT files plus the two plugins per module, and caches the prepared root. It
 never commits or republishes the Qualcomm binaries.
