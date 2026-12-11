@@ -22,6 +22,8 @@ dev_dependencies:
   # Comparison baseline for preprocessing_benchmark_test.dart only.
   image: ^4.3.0
   crypto: ^3.0.6
+  # Allocates the test delegate in interpreter_error_reporter_test.dart.
+  ffi: ^2.2.0
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
