@@ -20,4 +20,8 @@ void main() {
       throwsUnsupportedError,
     );
   });
+
+  test('LiteRT 2.4.1 additions throw UnsupportedError', () {
+    expect(() => CompiledModel.runtimeAbiVersion, throwsUnsupportedError);
+  });
 }

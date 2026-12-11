@@ -16,6 +16,7 @@
 
 import 'dart:typed_data';
 
+import '../tensor_type.dart';
 import 'compiled_model_types.dart';
 
 export 'compiled_model_types.dart';
@@ -155,6 +156,76 @@ class CompiledModel {
   List<int> get outputByteSizes => throw UnsupportedError(
     'CompiledModel is not supported on this platform.',
   );
+
+  /// Element type of each input tensor.
+  List<TensorType> get inputTensorTypes => throw UnsupportedError(
+    'CompiledModel is not supported on this platform.',
+  );
+
+  /// Element type of each output tensor.
+  List<TensorType> get outputTensorTypes => throw UnsupportedError(
+    'CompiledModel is not supported on this platform.',
+  );
+
+  /// Shape of each input tensor.
+  List<List<int>> get inputShapes => throw UnsupportedError(
+    'CompiledModel is not supported on this platform.',
+  );
+
+  /// Shape of each output tensor.
+  List<List<int>> get outputShapes => throw UnsupportedError(
+    'CompiledModel is not supported on this platform.',
+  );
+
+  /// Whether the whole graph runs on non-CPU accelerators.
+  bool get isNonCpuFullyAccelerated => throw UnsupportedError(
+    'CompiledModel is not supported on this platform.',
+  );
+
+  /// Duration of the last inference in nanoseconds.
+  int get lastInferenceDurationNanoseconds => throw UnsupportedError(
+    'CompiledModel is not supported on this platform.',
+  );
+
+  /// How many operations of the graph each accelerator took.
+  DelegationMetrics get delegationMetrics => throw UnsupportedError(
+    'CompiledModel is not supported on this platform.',
+  );
+
+  /// ABI version of the loaded LiteRT runtime.
+  static String get runtimeAbiVersion => throw UnsupportedError(
+    'CompiledModel is not supported on this platform.',
+  );
+
+  /// Registers input [index]'s tensor buffer with the NPU.
+  void registerInputBuffer(int index) {
+    throw UnsupportedError('CompiledModel is not supported on this platform.');
+  }
+
+  /// Releases a registration made by [registerInputBuffer].
+  void unregisterInputBuffer(int index) {
+    throw UnsupportedError('CompiledModel is not supported on this platform.');
+  }
+
+  /// Registers output [index]'s tensor buffer with the NPU.
+  void registerOutputBuffer(int index) {
+    throw UnsupportedError('CompiledModel is not supported on this platform.');
+  }
+
+  /// Releases a registration made by [registerOutputBuffer].
+  void unregisterOutputBuffer(int index) {
+    throw UnsupportedError('CompiledModel is not supported on this platform.');
+  }
+
+  /// Runs inference with input tensors of any fixed-size element type.
+  List<TypedData> runTyped(List<TypedData> inputs) {
+    throw UnsupportedError('CompiledModel is not supported on this platform.');
+  }
+
+  /// Runs [runTyped] asynchronously.
+  Future<List<TypedData>> runTypedAsync(List<TypedData> inputs) {
+    throw UnsupportedError('CompiledModel is not supported on this platform.');
+  }
 
   /// Runs inference with Float32 input tensors and returns Float32 outputs.
   List<Float32List> run(List<Float32List> inputs) {

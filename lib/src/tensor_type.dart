@@ -2,7 +2,12 @@
 ///
 /// This is a platform-independent enum shared across native, web, and
 /// unsupported implementations. The integer [value] matches the TfLiteType
-/// constants from the C API.
+/// constants from the C API (`tensorflow/compiler/mlir/lite/core/c/tflite_types.h`
+/// in TensorFlow 2.22.0).
+///
+/// Sub-byte types ([int2], [int4], [uint4]) are stored packed, as in the C
+/// API: four [int2] or two [int4]/[uint4] values per byte, so a tensor's
+/// byte size is the element count divided by 4 or 2, rounded up.
 enum TensorType {
   noType(0),
   float32(1),
@@ -22,7 +27,26 @@ enum TensorType {
   variant(15),
   uint32(16),
   uint16(17),
-  int4(18);
+  int4(18),
+
+  /// Brain floating point (16 bits: 1 sign, 8 exponent, 7 mantissa).
+  /// Mirrors `kTfLiteBFloat16`.
+  bfloat16(19),
+
+  /// Signed 2-bit integer, packed four values per byte. Mirrors `kTfLiteInt2`.
+  int2(20),
+
+  /// Unsigned 4-bit integer, packed two values per byte. Mirrors
+  /// `kTfLiteUInt4`.
+  uint4(21),
+
+  /// 8-bit float with 4 exponent and 3 mantissa bits, finite only (no
+  /// infinities). Mirrors `kTfLiteFloat8E4M3FN`.
+  float8e4m3fn(22),
+
+  /// 8-bit float with 5 exponent and 2 mantissa bits. Mirrors
+  /// `kTfLiteFloat8E5M2`.
+  float8e5m2(23);
 
   const TensorType(this.value);
 

@@ -7,11 +7,13 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// Guards the Dart layout of `TfLiteXNNPackDelegateOptions`.
 ///
-/// LiteRT 2.3.2, which runs the Interpreter on Android, appended
-/// `bool weight_cache_lock_memory` after `weight_cache_provider`, and its
-/// delegate constructor copies the whole struct. When the Dart struct stopped
-/// at `weight_cache_provider` it was 56 bytes and native read 64, so the copy
-/// ran 8 bytes past the calloc'd allocation. These offsets are the C layout of
+/// LiteRT 2.3.2 appended `bool weight_cache_lock_memory` after
+/// `weight_cache_provider`, and its delegate constructor copies the whole
+/// struct. LiteRT 2.4.1, which runs the Interpreter on Android, and
+/// TensorFlow Lite 2.22.0 (iOS, macOS, Linux, Windows) declare the same
+/// struct. When the Dart struct stopped at `weight_cache_provider` it was 56
+/// bytes and native read 64, so the copy ran 8 bytes past the calloc'd
+/// allocation. These offsets are the C layout of
 /// `tflite/delegates/xnnpack/xnnpack_delegate.h` at v2.3.2 on LP64 and LLP64.
 void main() {
   final is64Bit = sizeOf<IntPtr>() == 8;

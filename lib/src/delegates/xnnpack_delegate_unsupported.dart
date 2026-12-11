@@ -20,6 +20,18 @@ class XNNPackDelegate {
     throw UnsupportedError('XNNPackDelegate is not supported on this platform');
   }
 
+  int get flags => throw UnsupportedError(
+    'XNNPackDelegate is not supported on this platform',
+  );
+
+  static bool get canUseInMemoryWeightCacheProvider => throw UnsupportedError(
+    'XNNPackDelegate is not supported on this platform',
+  );
+
+  static String get inMemoryFilePath => throw UnsupportedError(
+    'XNNPackDelegate is not supported on this platform',
+  );
+
   void delete() {
     throw UnsupportedError('XNNPackDelegate is not supported on this platform');
   }
@@ -31,6 +43,7 @@ class XNNPackDelegateOptions {
     int numThreads = 1,
     int flags = 0,
     String? weightCacheFilePath,
+    XNNPackWeightsCache? weightsCache,
   }) {
     throw UnsupportedError(
       'XNNPackDelegateOptions is not supported on this platform',
@@ -42,4 +55,29 @@ class XNNPackDelegateOptions {
       'XNNPackDelegateOptions is not supported on this platform',
     );
   }
+}
+
+/// XNNPack weights cache (unsupported platform)
+class XNNPackWeightsCache {
+  XNNPackWeightsCache({int? size}) {
+    throw UnsupportedError(
+      'XNNPackWeightsCache is not supported on this platform',
+    );
+  }
+
+  bool get isDeleted => throw UnsupportedError(
+    'XNNPackWeightsCache is not supported on this platform',
+  );
+
+  bool finalizeSoft() => throw UnsupportedError(
+    'XNNPackWeightsCache is not supported on this platform',
+  );
+
+  bool finalizeHard() => throw UnsupportedError(
+    'XNNPackWeightsCache is not supported on this platform',
+  );
+
+  void delete() => throw UnsupportedError(
+    'XNNPackWeightsCache is not supported on this platform',
+  );
 }

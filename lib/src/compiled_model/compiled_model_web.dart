@@ -21,10 +21,12 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
+import '../tensor_type.dart';
 import '../util/async_lock.dart';
 import '../web/js_interop/litertjs_bindings.dart' as lrt;
 import '../web/litertjs_interpreter.dart' show LiteRtRuntimeError;
 import 'compiled_model_types.dart';
+import 'typed_tensor_data.dart';
 
 export 'compiled_model_types.dart';
 
@@ -204,8 +206,13 @@ class CompiledModel {
   ///
   /// LiteRT.js has no GPU storage type or backend option: when the policy
   /// uses the GPU, a [CompiledModelConfig.gpuStorageType] or
-  /// [CompiledModelConfig.gpuBackend] other than `auto` throws
-  /// [UnsupportedError] before any attempt.
+  /// [CompiledModelConfig.gpuBackend] other than `auto`, or a non-empty
+  /// [CompiledModelConfig.gpuOptions], throws [UnsupportedError] before any
+  /// attempt.
+  ///
+  /// [CompiledModelConfig.cpuOptions] supports only [CpuOptions.numThreads],
+  /// sent as LiteRT.js 2.6.0 `cpuOptions.numThreads` with every attempt; any
+  /// other [CpuOptions] field throws [UnsupportedError] before any attempt.
   static Future<CompiledModel> fromBufferWithConfigAsync(
     Uint8List bytes, {
     CompiledModelConfig config = const CompiledModelConfig.auto(),
@@ -220,6 +227,7 @@ class CompiledModel {
     if (primary.contains(Accelerator.gpu)) {
       _checkGpuOptions(config);
     }
+    final numThreads = _checkCpuOptions(config.cpuOptions);
     // LiteRT.js accepts one backend name rather than a native accelerator
     // mask. A mixed policy therefore maps to a preferred backend attempt plus
     // the same complete WASM retry used by Auto. Keep [primary] as the public
@@ -236,6 +244,7 @@ class CompiledModel {
         requestedAccelerators: primary,
         requestedConfig: config,
         useGpuCompileWatchdog: config.allowsCpuFallback,
+        numThreads: numThreads,
       );
     } catch (error) {
       final fallback = config.fallbackAccelerators;
@@ -249,13 +258,22 @@ class CompiledModel {
         requestedAccelerators: primary,
         requestedConfig: config,
         didFallback: true,
+        numThreads: numThreads,
       );
     }
   }
 
-  /// Throws [UnsupportedError] when [config] asks for a GPU storage type or
-  /// backend, which LiteRT.js cannot set.
+  /// Throws [UnsupportedError] when [config] asks for a GPU storage type,
+  /// backend or [GpuOptions], which LiteRT.js cannot set.
   static void _checkGpuOptions(CompiledModelConfig config) {
+    final gpuOptions = config.gpuOptions;
+    if (gpuOptions != null && !gpuOptions.isEmpty) {
+      throw UnsupportedError(
+        'GpuOptions are not supported on the web: LiteRT.js 2.6.0 '
+        'gpuOptions only take a precision. Leave CompiledModelConfig.'
+        'gpuOptions null or empty.',
+      );
+    }
     if (config.gpuStorageType != GpuStorageType.auto) {
       throw UnsupportedError(
         'GpuStorageType.${config.gpuStorageType.name} is not supported on the '
@@ -270,6 +288,38 @@ class CompiledModel {
     }
   }
 
+  /// The LiteRT.js `cpuOptions.numThreads` for [options], or null to send
+  /// none. Throws [UnsupportedError] for any other [CpuOptions] field, which
+  /// LiteRT.js 2.6.0 `CpuOptions` does not have, and [ArgumentError] for a
+  /// negative thread count, as on native platforms.
+  static int? _checkCpuOptions(CpuOptions? options) {
+    if (options == null) return null;
+    final unsupported = <String>[
+      if (options.xnnPackFlags != null) 'xnnPackFlags',
+      if (options.xnnPackWeightCachePath != null) 'xnnPackWeightCachePath',
+      if (options.kernelMode != null) 'kernelMode',
+      if (options.enableYnnpack != null) 'enableYnnpack',
+      if (options.hintFullyDelegatedToSingleDelegate != null)
+        'hintFullyDelegatedToSingleDelegate',
+    ];
+    if (unsupported.isNotEmpty) {
+      throw UnsupportedError(
+        'CpuOptions.${unsupported.join(', CpuOptions.')} '
+        '${unsupported.length == 1 ? 'is' : 'are'} not supported on the web: '
+        'LiteRT.js 2.6.0 cpuOptions only take numThreads.',
+      );
+    }
+    final numThreads = options.numThreads;
+    if (numThreads != null && numThreads < 0) {
+      throw ArgumentError.value(
+        numThreads,
+        'cpuOptions.numThreads',
+        'Must not be negative.',
+      );
+    }
+    return numThreads;
+  }
+
   static Future<CompiledModel> _fromBufferAsyncImpl(
     Uint8List bytes, {
     required Set<Accelerator> accelerators,
@@ -279,6 +329,7 @@ class CompiledModel {
     CompiledModelConfig? requestedConfig,
     bool didFallback = false,
     bool useGpuCompileWatchdog = false,
+    int? numThreads,
   }) async {
     if (accelerators.isEmpty) {
       throw ArgumentError.value(
@@ -312,17 +363,22 @@ class CompiledModel {
         // owns a WASM fallback. A strict request surfaces the runtime's own
         // behavior without a synthetic timeout.
         compiled = canFallBack || useGpuCompileWatchdog
-            ? await _compileGpuWithWatchdog(bytes, precision)
-            : await _compile(bytes, 'webgpu', gpuPrecision: precision);
+            ? await _compileGpuWithWatchdog(bytes, precision, numThreads)
+            : await _compile(
+                bytes,
+                'webgpu',
+                gpuPrecision: precision,
+                numThreads: numThreads,
+              );
         requested = Accelerator.gpu;
       } catch (e) {
         if (!canFallBack) rethrow;
         didFallback = true;
-        compiled = await _compile(bytes, 'wasm');
+        compiled = await _compile(bytes, 'wasm', numThreads: numThreads);
         requested = Accelerator.cpu;
       }
     } else {
-      compiled = await _compile(bytes, 'wasm');
+      compiled = await _compile(bytes, 'wasm', numThreads: numThreads);
       requested = Accelerator.cpu;
     }
     return _fromCompiled(
@@ -371,8 +427,14 @@ class CompiledModel {
   static Future<lrt.CompiledModelJS> _compileGpuWithWatchdog(
     Uint8List bytes,
     Precision? precision,
+    int? numThreads,
   ) {
-    final attempt = _compile(bytes, 'webgpu', gpuPrecision: precision);
+    final attempt = _compile(
+      bytes,
+      'webgpu',
+      gpuPrecision: precision,
+      numThreads: numThreads,
+    );
     return attempt.timeout(
       debugGpuCompileWatchdog,
       onTimeout: () {
@@ -392,17 +454,20 @@ class CompiledModel {
   /// compile errors carry the same type as native ones.
   ///
   /// [gpuPrecision] is only sent for `webgpu`; a null value leaves the
-  /// precision to LiteRT.js.
+  /// precision to LiteRT.js. [numThreads] is sent for both backends, like
+  /// native CPU options, since a WebGPU model can run some ops on WASM.
   static Future<lrt.CompiledModelJS> _compile(
     Uint8List bytes,
     String accelerator, {
     Precision? gpuPrecision,
+    int? numThreads,
   }) async {
     try {
       return await lrt.loadAndCompile(
         bytes,
         accelerator: accelerator,
         gpuPrecision: accelerator == 'webgpu' ? gpuPrecision?.name : null,
+        numThreads: numThreads,
       );
     } on StateError {
       rethrow;
@@ -552,12 +617,6 @@ class CompiledModel {
     final details = detailsJs.toDart;
     return List<_TensorDetails>.generate(details.length, (i) {
       final d = _TensorDetails.parse(details[i]);
-      if (d.dtype != 'float32') {
-        throw UnsupportedError(
-          'CompiledModel.runAsync supports Float32 tensors only; $kind[$i] '
-          'has dtype ${d.dtype}.',
-        );
-      }
       if (d.shape.any((dim) => dim <= 0)) {
         throw UnsupportedError(
           'CompiledModel on the web requires fully static tensor shapes; '
@@ -616,13 +675,111 @@ class CompiledModel {
   int get outputCount => _outputs.length;
 
   /// Byte size of each input tensor, index-aligned with [runAsync].
-  List<int> get inputByteSizes => List.unmodifiable(
-    _inputs.map((d) => d.floatCount * Float32List.bytesPerElement),
-  );
+  List<int> get inputByteSizes =>
+      List.unmodifiable(_inputs.map((d) => d.byteSize));
 
   /// Byte size of each output tensor, index-aligned with [runAsync]'s result.
-  List<int> get outputByteSizes => List.unmodifiable(
-    _outputs.map((d) => d.floatCount * Float32List.bytesPerElement),
+  List<int> get outputByteSizes =>
+      List.unmodifiable(_outputs.map((d) => d.byteSize));
+
+  /// Element type of each input tensor, index-aligned with [runAsync].
+  ///
+  /// On the web this maps LiteRT.js 2.6.0 `TensorDetails.dtype` (`float32`,
+  /// `int32`, `uint8`, `int8`, `bool`, `uint16`, `int16`, `float16`,
+  /// `int64`, `uint64`, `float64`) to [TensorType]; an unknown dtype is
+  /// [TensorType.noType]. [runAsync] needs [TensorType.float32] tensors;
+  /// [runTypedAsync] takes the others.
+  List<TensorType> get inputTensorTypes =>
+      List.unmodifiable(_inputs.map((d) => d.type));
+
+  /// Element type of each output tensor, index-aligned with [runAsync]'s
+  /// result. See [inputTensorTypes].
+  List<TensorType> get outputTensorTypes =>
+      List.unmodifiable(_outputs.map((d) => d.type));
+
+  /// Shape of each input tensor (LiteRT.js `TensorDetails.shape`),
+  /// index-aligned with [runAsync].
+  List<List<int>> get inputShapes =>
+      List.unmodifiable(_inputs.map((d) => List<int>.unmodifiable(d.shape)));
+
+  /// Shape of each output tensor (LiteRT.js `TensorDetails.shape`),
+  /// index-aligned with [runAsync]'s result.
+  List<List<int>> get outputShapes =>
+      List.unmodifiable(_outputs.map((d) => List<int>.unmodifiable(d.shape)));
+
+  /// Whether the whole graph runs on non-CPU accelerators.
+  ///
+  /// Mirrors C++ `CompiledModel::IsNonCpuFullyAccelerated()` (LiteRT 2.4.1).
+  /// LiteRT.js has no such call; on the web this is true only for a WebGPU
+  /// model that LiteRT.js reports as fully accelerated, and false for WASM.
+  bool get isNonCpuFullyAccelerated {
+    _ensureOpen();
+    return _accelerator == Accelerator.gpu && isFullyAccelerated;
+  }
+
+  /// Not supported on the web: LiteRT.js 2.6.0 does not report inference
+  /// durations (native: `LiteRtGetCompiledModelLastInferenceDuration`).
+  /// Always throws [UnsupportedError]; time [runAsync] instead.
+  int get lastInferenceDurationNanoseconds {
+    _ensureOpen();
+    throw UnsupportedError(
+      'CompiledModel.lastInferenceDurationNanoseconds is not supported on '
+      'the web: LiteRT.js does not report inference durations.',
+    );
+  }
+
+  /// Not supported on the web: LiteRT.js 2.6.0 does not report delegation
+  /// metrics (native: `LiteRtCompiledModelGetDelegationMetrics`). Always
+  /// throws [UnsupportedError]; [isFullyAccelerated] and [accelerators]
+  /// report what LiteRT.js does expose.
+  DelegationMetrics get delegationMetrics {
+    _ensureOpen();
+    throw UnsupportedError(
+      'CompiledModel.delegationMetrics is not supported on the web: '
+      'LiteRT.js does not report delegation metrics.',
+    );
+  }
+
+  /// Registers input [index]'s buffer with the NPU (native:
+  /// `LiteRtCompiledModelRegisterTensorBuffer`, LiteRT 2.4.1).
+  ///
+  /// LiteRT says "Other accelerators ignore" registrations, and the web has
+  /// no NPU, so on the web this only checks [index] and does nothing.
+  void registerInputBuffer(int index) =>
+      _registration('registerInputBuffer', index, inputCount);
+
+  /// Releases a [registerInputBuffer] registration. Does nothing on the web
+  /// beyond checking [index]; see [registerInputBuffer].
+  void unregisterInputBuffer(int index) =>
+      _registration('unregisterInputBuffer', index, inputCount);
+
+  /// [registerInputBuffer] for output [index]. Does nothing on the web
+  /// beyond checking [index].
+  void registerOutputBuffer(int index) =>
+      _registration('registerOutputBuffer', index, outputCount);
+
+  /// [unregisterInputBuffer] for output [index]. Does nothing on the web
+  /// beyond checking [index].
+  void unregisterOutputBuffer(int index) =>
+      _registration('unregisterOutputBuffer', index, outputCount);
+
+  void _registration(String method, int index, int count) {
+    _ensureOpen();
+    if (_dispatchInFlight) {
+      throw StateError(
+        'CompiledModel.$method called while an async dispatch is in flight; '
+        'await the pending runAsync future first.',
+      );
+    }
+    RangeError.checkValidIndex(index, this, 'index', count);
+  }
+
+  /// Not supported on the web: LiteRT.js 2.6.0 has no runtime ABI version
+  /// (native: `LiteRtGetRuntimeAbiVersion`). Always throws
+  /// [UnsupportedError].
+  static String get runtimeAbiVersion => throw UnsupportedError(
+    'CompiledModel.runtimeAbiVersion is not supported on the web: LiteRT.js '
+    'has no runtime ABI version.',
   );
 
   /// Not supported on the web: LiteRT.js inference is Promise-based and
@@ -644,8 +801,12 @@ class CompiledModel {
   /// On the WASM backend the returned future is asynchronous in shape only:
   /// the non-threaded WASM build still computes on the main thread. WebGPU
   /// executes genuinely off the main thread.
+  ///
+  /// Throws [UnsupportedError] when a tensor is not [TensorType.float32];
+  /// use [runTypedAsync] for other element types.
   Future<List<Float32List>> runAsync(List<Float32List> inputs) async {
     _ensureOpen();
+    _ensureAllFloat32('runAsync');
     if (inputs.length != inputCount) {
       throw ArgumentError.value(
         inputs.length,
@@ -670,7 +831,7 @@ class CompiledModel {
     JSArray<lrt.LiteRtTensorJS> resultJs;
     try {
       for (var i = 0; i < inputs.length; i++) {
-        final expectedFloats = _inputs[i].floatCount;
+        final expectedFloats = _inputs[i].elementCount;
         if (inputs[i].length != expectedFloats) {
           throw ArgumentError.value(
             inputs[i].length,
@@ -740,6 +901,167 @@ class CompiledModel {
     );
   }
 
+  /// Not supported on the web: LiteRT.js inference is Promise-based and
+  /// cannot complete synchronously. Use [runTypedAsync].
+  List<TypedData> runTyped(List<TypedData> inputs) {
+    throw UnsupportedError(
+      'CompiledModel.runTyped is synchronous and cannot be implemented on the '
+      'web, where LiteRT.js inference is Promise-based. Use runTypedAsync '
+      'instead.',
+    );
+  }
+
+  /// Runs inference with input tensors of any element type LiteRT.js
+  /// supports, and returns each output as a new typed list.
+  ///
+  /// The typed list for each element type is the one the native [runTyped]
+  /// uses (for example [Int32List] for int32 and [Uint8List] for bool).
+  /// Each list must hold exactly the tensor's byte size ([inputByteSizes]);
+  /// the wrong list type or length throws [ArgumentError].
+  ///
+  /// On the web this follows LiteRT.js 2.6.0 `DType`: float32, int32,
+  /// uint8, int8, bool, uint16, int16 and float64 work. int64 and uint64
+  /// tensors throw [UnsupportedError], since dart2js has no [Int64List] or
+  /// [Uint64List]. float16 tensors throw [UnsupportedError] too: LiteRT.js
+  /// holds them as a `Float16Array`, which not every browser has and which
+  /// this plugin does not convert to raw bits yet. Concurrent calls are queued with [runAsync].
+  Future<List<TypedData>> runTypedAsync(List<TypedData> inputs) async {
+    _ensureOpen();
+    if (inputs.length != inputCount) {
+      throw ArgumentError.value(
+        inputs.length,
+        'inputs.length',
+        'Expected $inputCount input tensors.',
+      );
+    }
+    for (final (kind, details) in [('input', _inputs), ('output', _outputs)]) {
+      for (var i = 0; i < details.length; i++) {
+        _ensureWebTypedSupported('runTypedAsync', kind, i, details[i]);
+      }
+    }
+    for (var i = 0; i < inputs.length; i++) {
+      checkTypedInput(
+        _inputs[i].type,
+        _inputs[i].byteSize,
+        inputs[i],
+        'inputs[$i]',
+      );
+    }
+
+    return _runLock.run(() async {
+      _ensureOpen();
+      _dispatchInFlight = true;
+      try {
+        return await _runTypedOnce(inputs);
+      } finally {
+        _dispatchInFlight = false;
+      }
+    });
+  }
+
+  Future<List<TypedData>> _runTypedOnce(List<TypedData> inputs) async {
+    final tensorsJs = <lrt.LiteRtTensorJS>[];
+    JSArray<lrt.LiteRtTensorJS> resultJs;
+    try {
+      for (var i = 0; i < inputs.length; i++) {
+        tensorsJs.add(
+          lrt.makeTypedInputTensor(
+            inputs[i],
+            _inputs[i].shape,
+            _inputs[i].dtype,
+          ),
+        );
+      }
+      final JSAny callArg = tensorsJs.length == 1
+          ? tensorsJs[0] as JSAny
+          : <JSAny>[for (final t in tensorsJs) t].toJS;
+      try {
+        resultJs = await _model.run(callArg).toDart;
+      } catch (e) {
+        throw LiteRtRuntimeError(accelerator: _acceleratorName, cause: e);
+      }
+    } finally {
+      for (final t in tensorsJs) {
+        t.delete();
+      }
+    }
+
+    final resultDart = resultJs.toDart;
+    try {
+      final outputs = <TypedData>[];
+      for (var i = 0; i < resultDart.length; i++) {
+        try {
+          final type = i < _outputs.length
+              ? _outputs[i].type
+              : TensorType.float32;
+          outputs.add(
+            typedDataFromBytes(type, await _readBytes(resultDart[i])),
+          );
+        } catch (e) {
+          if (e is LiteRtRuntimeError) rethrow;
+          throw LiteRtRuntimeError(accelerator: _acceleratorName, cause: e);
+        }
+      }
+      return outputs;
+    } finally {
+      for (final t in resultDart) {
+        t.delete();
+      }
+    }
+  }
+
+  /// A copy of [t]'s bytes, through the sync WASM-heap view when there is one
+  /// and the async `data()` copy for GPU tensors.
+  static Future<Uint8List> _readBytes(lrt.LiteRtTensorJS t) async {
+    JSAny? view;
+    try {
+      view = t.toTypedArray();
+    } catch (_) {
+      // GPU tensor: fall through to async data().
+    }
+    return lrt.copyTypedArrayBytes(view ?? await t.dataAsync().toDart);
+  }
+
+  void _ensureAllFloat32(String method) {
+    for (final (kind, details) in [('input', _inputs), ('output', _outputs)]) {
+      for (var i = 0; i < details.length; i++) {
+        if (details[i].type == TensorType.float32) continue;
+        throw UnsupportedError(
+          'CompiledModel.$method supports Float32 tensors only; $kind[$i] is '
+          '${details[i].type.name}. Use runTypedAsync for other element '
+          'types.',
+        );
+      }
+    }
+  }
+
+  static void _ensureWebTypedSupported(
+    String method,
+    String kind,
+    int index,
+    _TensorDetails d,
+  ) {
+    if (typedDataNameFor(d.type) == null) {
+      throw UnsupportedError(
+        'CompiledModel.$method cannot handle $kind[$index]: LiteRT.js dtype '
+        '${d.dtype} holds no fixed-size data.',
+      );
+    }
+    if (d.type == TensorType.int64 || d.type == TensorType.uint64) {
+      throw UnsupportedError(
+        'CompiledModel.$method does not support ${d.type.name} tensors on the '
+        'web ($kind[$index]): dart2js has no 64-bit integer typed lists.',
+      );
+    }
+    if (d.type == TensorType.float16) {
+      throw UnsupportedError(
+        'CompiledModel.$method does not support float16 tensors on the web '
+        '($kind[$index]): LiteRT.js holds them as a Float16Array, which this '
+        'plugin does not convert yet.',
+      );
+    }
+  }
+
   /// Host-memory tensor buffers are native-only; always throws on the web.
   void writeInput(int index, void Function(Float32List input) write) {
     _hostMemoryUnsupported('writeInput');
@@ -793,12 +1115,34 @@ class CompiledModel {
 
 class _TensorDetails {
   _TensorDetails({required this.name, required this.dtype, required this.shape})
-    : floatCount = shape.fold(1, (a, b) => a * b);
+    : elementCount = shape.fold(1, (a, b) => a * b),
+      type = _typeOfDtype(dtype);
 
   final String name;
   final String dtype;
   final List<int> shape;
-  final int floatCount;
+  final int elementCount;
+  final TensorType type;
+
+  /// Byte size: the element count times the LiteRT.js `DType` byte width.
+  int get byteSize => elementCount * (typedDataElementSizeFor(type) ?? 0);
+
+  /// LiteRT.js 2.6.0 `DType` to [TensorType]; unknown names are
+  /// [TensorType.noType].
+  static TensorType _typeOfDtype(String dtype) => switch (dtype) {
+    'float32' => TensorType.float32,
+    'int32' => TensorType.int32,
+    'uint8' => TensorType.uint8,
+    'int8' => TensorType.int8,
+    'bool' => TensorType.boolean,
+    'uint16' => TensorType.uint16,
+    'int16' => TensorType.int16,
+    'float16' => TensorType.float16,
+    'int64' => TensorType.int64,
+    'uint64' => TensorType.uint64,
+    'float64' => TensorType.float64,
+    _ => TensorType.noType,
+  };
 
   static _TensorDetails parse(JSObject d) {
     final JSAny? shapeAny = d.getProperty('shape'.toJS);

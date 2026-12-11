@@ -14,10 +14,30 @@
  * limitations under the License.
  */
 import '../web/delegate.dart';
+import 'xnnpack_delegate_flags.dart';
 
 /// XNNPack Delegate (no-op on web)
 class XNNPackDelegate extends Delegate {
-  XNNPackDelegate({XNNPackDelegateOptions? options});
+  final int _flags;
+
+  XNNPackDelegate({XNNPackDelegateOptions? options})
+    : _flags = switch (options?.flags ?? 0) {
+        0 => XNNPackDelegateFlags.qs8 | XNNPackDelegateFlags.qu8,
+        final flags => flags,
+      };
+
+  /// The flags this delegate was created with, `qs8 | qu8` when none were
+  /// given, as on native. On web the delegate is a no-op, so this only
+  /// echoes the options.
+  int get flags => _flags;
+
+  /// Always false on web: the JS runtimes have no XNNPack weight cache.
+  static bool get canUseInMemoryWeightCacheProvider => false;
+
+  /// Not available on web: throws an [UnsupportedError].
+  static String get inMemoryFilePath => throw UnsupportedError(
+    'XNNPackDelegate.inMemoryFilePath is not supported on web',
+  );
 
   @override
   void delete() {}
@@ -25,11 +45,36 @@ class XNNPackDelegate extends Delegate {
 
 /// XNNPackDelegate Options (no-op on web)
 class XNNPackDelegateOptions {
+  /// The flags passed in, recorded but ignored on web.
+  final int flags;
+
   XNNPackDelegateOptions({
     int numThreads = 1,
-    int flags = 0,
+    this.flags = 0,
     String? weightCacheFilePath,
+    XNNPackWeightsCache? weightsCache,
   });
 
   void delete() {}
+}
+
+/// XNNPack weights cache (not available on web).
+///
+/// Neither TFLite.js nor LiteRT.js 2.6.0 exposes XNNPack's weights cache, so
+/// creating one throws an [UnsupportedError].
+class XNNPackWeightsCache {
+  XNNPackWeightsCache({int? size}) {
+    throw UnsupportedError('XNNPackWeightsCache is not supported on web');
+  }
+
+  bool get isDeleted => true;
+
+  bool finalizeSoft() =>
+      throw UnsupportedError('XNNPackWeightsCache is not supported on web');
+
+  bool finalizeHard() =>
+      throw UnsupportedError('XNNPackWeightsCache is not supported on web');
+
+  void delete() =>
+      throw UnsupportedError('XNNPackWeightsCache is not supported on web');
 }

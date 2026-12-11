@@ -4239,6 +4239,10 @@ abstract class TfLiteType {
   static const int kTfLiteUInt16 = 17;
   static const int kTfLiteInt4 = 18;
   static const int kTfLiteBFloat16 = 19;
+  static const int kTfLiteInt2 = 20;
+  static const int kTfLiteUInt4 = 21;
+  static const int kTfLiteFloat8E4M3FN = 22;
+  static const int kTfLiteFloat8E5M2 = 23;
 }
 
 /// A union of pointers that points to memory for a given tensor.
@@ -5222,6 +5226,9 @@ abstract class TfLiteQuantizationType {
 
   /// Blockwise quantization.
   static const int kTfLiteBlockwiseQuantization = 2;
+
+  /// Multi-axis quantization.
+  static const int kTfLiteMultiAxisQuantization = 3;
 }
 
 /// Parameters used to encode a sparse tensor. For detailed explanation of each
@@ -5593,6 +5600,7 @@ final class TfLiteXNNPackDelegateOptions extends ffi.Struct {
   /// - TFLITE_XNNPACK_DELEGATE_FLAG_TRANSIENT_INDIRECTION_BUFFER
   /// - TFLITE_XNNPACK_DELEGATE_FLAG_ENABLE_LATEST_OPERATORS
   /// - TFLITE_XNNPACK_DELEGATE_FLAG_ENABLE_SUBGRAPH_RESHAPING
+  /// - TFLITE_XNNPACK_DELEGATE_FLAG_DISABLE_DYNAMICALLY_QUANTIZED_OPS
   /// - TFLITE_XNNPACK_DELEGATE_FLAG_DISABLE_SUBGRAPH_RESHAPING
   /// - TFLITE_XNNPACK_DELEGATE_FLAG_SLOW_CONSISTENT_ARITHMETIC
   @ffi.Uint32()
@@ -5671,3 +5679,5 @@ const int TFLITE_XNNPACK_DELEGATE_FLAG_ENABLE_SUBGRAPH_RESHAPING = 128;
 const int TFLITE_XNNPACK_DELEGATE_FLAG_SLOW_CONSISTENT_ARITHMETIC = 512;
 
 const int TFLITE_XNNPACK_DELEGATE_FLAG_DISABLE_SUBGRAPH_RESHAPING = 1024;
+
+const int TFLITE_XNNPACK_DELEGATE_FLAG_DISABLE_DYNAMICALLY_QUANTIZED_OPS = 2048;

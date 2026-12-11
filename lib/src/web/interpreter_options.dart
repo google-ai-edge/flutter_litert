@@ -29,6 +29,15 @@ class InterpreterOptions {
   /// Recorded for API parity but ignored by the tflite-js interpreter.
   set threads(int threads) => _threads = threads;
 
+  /// Recorded for API parity but ignored on web: TFLite.js has no
+  /// cancellation API, so `Interpreter.cancel` always returns false.
+  bool cancellable = false;
+
+  /// Recorded for API parity but never called on web: TFLite.js has no error
+  /// reporter hook (`TfLiteInterpreterOptionsSetErrorReporter`). Its errors
+  /// surface as the exceptions thrown by the failing call.
+  void Function(String message)? errorReporter;
+
   /// Accepts delegate but ignores it on web.
   void addDelegate(Delegate delegate) => _hasDelegate = true;
 
@@ -37,6 +46,8 @@ class InterpreterOptions {
 
   /// Mirrors the native fallback helper: a copy with the same thread tuning but
   /// no delegates.
-  InterpreterOptions copyWithoutDelegates() =>
-      InterpreterOptions().._threads = _threads;
+  InterpreterOptions copyWithoutDelegates() => InterpreterOptions()
+    .._threads = _threads
+    ..cancellable = cancellable
+    ..errorReporter = errorReporter;
 }

@@ -26,9 +26,9 @@
 /// identically everywhere, including web, and is unit-testable with no native
 /// library present.
 ///
-/// Mirrors the enum in `litert/c/litert_common.h`. The codes are sparse by
-/// design, grouped by subsystem, and an unrecognised one degrades to a plain
-/// number rather than asserting: being unable to name a code is never a good
+/// Mirrors the enum in `litert/c/litert_common.h` as of LiteRT 2.4.1. The
+/// codes are sparse by design, grouped by subsystem, and an unrecognised one
+/// degrades to a plain number rather than asserting: being unable to name a code is never a good
 /// reason to fail while already reporting a different error.
 const Map<int, String> _statusNames = {
   0: 'kLiteRtStatusOk',
@@ -44,6 +44,7 @@ const Map<int, String> _statusNames = {
   8: 'kLiteRtStatusErrorWrongVersion',
   9: 'kLiteRtStatusErrorUnknown',
   10: 'kLiteRtStatusErrorAlreadyExists',
+  11: 'kLiteRtStatusErrorFailedPrecondition', // Added in LiteRT 2.4.1.
 
   100: 'kLiteRtStatusCancelled',
 

@@ -251,6 +251,12 @@ class SignatureRunner {
   /// Returns `true` if cancellation was successfully requested. Has no effect
   /// if no invocation is in progress. Cancellation is not guaranteed, the
   /// model may complete before the request is processed.
+  ///
+  /// Mirrors `TfLiteSignatureRunnerCancel`, which "Returns kTfLiteError if
+  /// cancellation is not enabled", so this returns `false` unless the
+  /// interpreter was created with `InterpreterOptions.cancellable` set to
+  /// true. Like the C API, it cancels in-flight invocations of every
+  /// signature runner built from the same interpreter.
   bool cancel() {
     checkState(!_closed, message: 'SignatureRunner is already closed.');
     return tfliteBinding.TfLiteSignatureRunnerCancel(_runner) ==
