@@ -39,3 +39,8 @@ flutter:
     - assets/
     - assets/models/model_matrix/
     - assets/samples/
+
+hooks:
+  user_defines:
+    litert:
+      accelerator: gpu

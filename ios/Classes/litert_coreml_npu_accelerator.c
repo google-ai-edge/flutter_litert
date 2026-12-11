@@ -212,9 +212,23 @@ static void LogSymbolError(const char* symbol) {
           symbol, detail != NULL ? detail : "not exported by the app");
 }
 
-static void* ResolveRequired(const char* symbol) {
+static void* OpenLoadedLiteRt(void) {
+  static const char* const kCandidates[] = {
+      "@rpath/LiteRt.framework/LiteRt",
+      "libLiteRt.dylib",
+  };
+  for (size_t i = 0; i < sizeof(kCandidates) / sizeof(kCandidates[0]); i++) {
+    void* handle = dlopen(kCandidates[i], RTLD_LAZY | RTLD_NOLOAD);
+    if (handle != NULL) {
+      return handle;
+    }
+  }
+  return RTLD_DEFAULT;
+}
+
+static void* ResolveFrom(void* handle, const char* symbol) {
   dlerror();
-  void* value = dlsym(RTLD_DEFAULT, symbol);
+  void* value = dlsym(handle, symbol);
   const char* error = dlerror();
   if (value == NULL || error != NULL) {
     LogSymbolError(symbol);
@@ -223,16 +237,21 @@ static void* ResolveRequired(const char* symbol) {
   return value;
 }
 
+static void* ResolveRequired(const char* symbol) {
+  return ResolveFrom(RTLD_DEFAULT, symbol);
+}
+
 static void LoadLiteRtSymbols(void) {
   memset(&g_litert, 0, sizeof(g_litert));
   g_litert.load_status = kLiteRtStatusErrorRuntimeFailure;
+  void* litert_handle = OpenLoadedLiteRt();
 
-#define LOAD_LITERT(field, symbol)                               \
-  do {                                                            \
-    g_litert.field = (void*)ResolveRequired((symbol));            \
-    if (g_litert.field == NULL) {                                 \
-      return;                                                     \
-    }                                                             \
+#define LOAD_LITERT(field, symbol)                                    \
+  do {                                                                \
+    g_litert.field = (void*)ResolveFrom(litert_handle, (symbol));     \
+    if (g_litert.field == NULL) {                                     \
+      return;                                                         \
+    }                                                                 \
   } while (0)
 
   LOAD_LITERT(create_accelerator, "LiteRtCreateAccelerator");
@@ -250,9 +269,16 @@ static void LoadLiteRtSymbols(void) {
 
 #undef LOAD_LITERT
 
+  // LiteRT 2.4+ renamed LiteRtStaticLinkedAcceleratorCpuDef to
+  // LiteRtStaticLinkedAcceleratorXnnpackDef.
+  dlerror();
   const LiteRtAcceleratorDefV1Prefix* const* cpu_def =
-      (const LiteRtAcceleratorDefV1Prefix* const*)ResolveRequired(
-          "LiteRtStaticLinkedAcceleratorCpuDef");
+      (const LiteRtAcceleratorDefV1Prefix* const*)dlsym(
+          litert_handle, "LiteRtStaticLinkedAcceleratorXnnpackDef");
+  if (cpu_def == NULL) {
+    cpu_def = (const LiteRtAcceleratorDefV1Prefix* const*)ResolveFrom(
+        litert_handle, "LiteRtStaticLinkedAcceleratorCpuDef");
+  }
   if (cpu_def == NULL || !IsCompatibleAcceleratorDef(*cpu_def)) {
     return;
   }

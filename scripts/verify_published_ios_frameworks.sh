@@ -103,17 +103,6 @@ else
   fi
 fi
 
-litert_url="$(grep -oE "https://github\.com/[^']*/litert-ios-frameworks\.zip" "$PODSPEC" | head -1)"
-if [ -z "$litert_url" ]; then
-  fail "could not resolve the litert-ios-frameworks.zip URL from $PODSPEC"
-else
-  echo "  url: $litert_url"
-  fetch "$WORK/litert.zip" "$litert_url" || fail "download failed: $litert_url"
-  if [ -s "$WORK/litert.zip" ]; then
-    assert_podspec_pin litert_zip_sha256 "$WORK/litert.zip" "litert-ios-frameworks.zip"
-  fi
-fi
-
 echo
 echo "== SwiftPM channel =="
 # Verify EVERY binary target, not just Core ML. A stale pin on any of them is

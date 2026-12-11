@@ -123,28 +123,23 @@ void main() {
     }
   }
 
-  testWidgets('Interpreter runs from libLiteRt.so and no 1.x library exists', (
-    tester,
-  ) async {
-    _interpreterLoop(_Job(simpleModel, false, false), 1);
-    _compiledModelLoop(simpleModel, 1);
+  testWidgets(
+    'Interpreter runs from libtensorflowlite_jni.so alongside package:litert',
+    (tester) async {
+      _interpreterLoop(_Job(simpleModel, false, false), 1);
+      _compiledModelLoop(simpleModel, 1);
 
-    // Asks the linker, because /proc/self/maps cannot answer this: libraries
-    // are mapped straight from the APK, so every one of them shows as base.apk.
-    final version = DynamicLibrary.open('libLiteRt.so')
-        .lookupFunction<Pointer<Uint8> Function(), Pointer<Uint8> Function()>(
-          'TfLiteVersion',
-        );
-    expect(_cString(version()), Interpreter.version);
-    expect(
-      () => DynamicLibrary.open('libtensorflowlite_jni.so'),
-      throwsArgumentError,
-    );
-    expect(
-      () => DynamicLibrary.open('libtensorflowlite_gpu_jni.so'),
-      throwsArgumentError,
-    );
-  });
+      final version = DynamicLibrary.open('libtensorflowlite_jni.so')
+          .lookupFunction<Pointer<Uint8> Function(), Pointer<Uint8> Function()>(
+            'TfLiteVersion',
+          );
+      expect(_cString(version()), Interpreter.version);
+      expect(
+        () => DynamicLibrary.open('libtensorflowlite_gpu_jni.so'),
+        throwsArgumentError,
+      );
+    },
+  );
 
   testWidgets('both APIs on separate isolates at the same time', (
     tester,

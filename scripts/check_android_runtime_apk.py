@@ -46,22 +46,24 @@ PLAY_SERVICES_CLIENTS = (
     "liblitert_compiledmodel_gms_client.so",
     "libtensorflowlite_jni_gms_client.so",
 )
-# The bundled runtime: one library for Interpreter and CompiledModel.
+# The bundled runtimes: package:litert provides libLiteRt.so and
+# libLiteRtClGlAccelerator.so (for CompiledModel), and android/build.gradle.kts
+# provides libtensorflowlite_jni.so (for classic Interpreter).
 BUNDLED_RUNTIME = "libLiteRt.so"
+BUNDLED_INTERPRETER = "libtensorflowlite_jni.so"
 GPU_ACCELERATOR = "libLiteRtClGlAccelerator.so"
-# The ABIs the bundled GPU accelerator is packaged for. litert-gpu also ships
-# one for armeabi-v7a, which the plugin leaves out on purpose.
-GPU_ACCELERATOR_ABIS = ("arm64-v8a", "x86_64")
-# Libraries that only the bundled mode downloads and packages.
+# The ABIs package:litert's build hook ships libLiteRtClGlAccelerator.so for.
+GPU_ACCELERATOR_ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
+# Libraries that only the bundled mode packages.
 BUNDLED_ONLY = (
     BUNDLED_RUNTIME,
+    BUNDLED_INTERPRETER,
     GPU_ACCELERATOR,
     "libLiteRtOpenClAccelerator.so",
     "libLiteRtWebGpuAccelerator.so",
 )
-# LiteRT 1.x libraries, which no runtime mode packages any more.
+# Removed LiteRT 1.x delegate libraries, which no runtime mode packages.
 LITERT_1X_LIBRARIES = (
-    "libtensorflowlite_jni.so",
     "libtensorflowlite_gpu_jni.so",
     "libtensorflowlite_flex_jni.so",
 )
@@ -204,6 +206,7 @@ def main():
                 forbidden |= set(PLAY_SERVICES_CLIENTS)
             if bundled:
                 required.add(BUNDLED_RUNTIME)
+                required.add(BUNDLED_INTERPRETER)
                 if not args.no_gpu_accelerator and abi in GPU_ACCELERATOR_ABIS:
                     required.add(GPU_ACCELERATOR)
                 else:

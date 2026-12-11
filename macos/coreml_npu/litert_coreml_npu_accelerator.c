@@ -279,13 +279,29 @@ static void* ResolveRequired(void* handle, const char* symbol) {
   return value;
 }
 
+static void* OpenLoadedLiteRt(void) {
+  static const char* const kCandidates[] = {
+      "@rpath/LiteRt.framework/LiteRt",
+      "@rpath/LiteRt.framework/Versions/A/LiteRt",
+      "libLiteRt.dylib",
+  };
+  for (size_t i = 0; i < sizeof(kCandidates) / sizeof(kCandidates[0]); i++) {
+    void* handle = dlopen(kCandidates[i], RTLD_LAZY | RTLD_NOLOAD);
+    if (handle != NULL) {
+      return handle;
+    }
+  }
+  void* sibling = OpenSiblingLibrary("libLiteRt.dylib");
+  if (sibling != NULL) {
+    return sibling;
+  }
+  return RTLD_DEFAULT;
+}
+
 static void LoadLiteRtSymbols(void) {
   memset(&g_litert, 0, sizeof(g_litert));
   g_litert.load_status = kLiteRtStatusErrorRuntimeFailure;
-  g_litert.handle = OpenSiblingLibrary("libLiteRt.dylib");
-  if (g_litert.handle == NULL) {
-    return;
-  }
+  g_litert.handle = OpenLoadedLiteRt();
 
 #define LOAD_LITERT(field, symbol)                                      \
   do {                                                                  \
@@ -310,9 +326,16 @@ static void LoadLiteRtSymbols(void) {
 
 #undef LOAD_LITERT
 
+  // LiteRT 2.4+ renamed LiteRtStaticLinkedAcceleratorCpuDef to
+  // LiteRtStaticLinkedAcceleratorXnnpackDef.
+  dlerror();
   const LiteRtAcceleratorDefV1Prefix* const* cpu_def =
-      (const LiteRtAcceleratorDefV1Prefix* const*)ResolveRequired(
-          g_litert.handle, "LiteRtStaticLinkedAcceleratorCpuDef");
+      (const LiteRtAcceleratorDefV1Prefix* const*)dlsym(
+          g_litert.handle, "LiteRtStaticLinkedAcceleratorXnnpackDef");
+  if (cpu_def == NULL) {
+    cpu_def = (const LiteRtAcceleratorDefV1Prefix* const*)ResolveRequired(
+        g_litert.handle, "LiteRtStaticLinkedAcceleratorCpuDef");
+  }
   if (cpu_def == NULL || !IsCompatibleAcceleratorDef(*cpu_def)) {
     return;
   }

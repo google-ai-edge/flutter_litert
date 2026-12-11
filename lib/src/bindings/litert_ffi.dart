@@ -17,7 +17,9 @@
 import 'dart:ffi';
 
 import 'package:ffi/ffi.dart';
+import 'package:litert/ffi.dart' as litert_ffi;
 
+import 'android_runtime_shim.dart';
 import 'litert_loader.dart';
 
 const int kLiteRtAnyTypeInt = 2;
@@ -120,9 +122,234 @@ _bindCreateModelFromBuffer(DynamicLibrary dylib) =>
       int Function(Pointer<Void>, Pointer<Void>, int, Pointer<Pointer<Void>>)
     >('LiteRtCreateModelFromBuffer');
 
-/// Hand-written bindings for the LiteRT Next C API surface used by
-/// [CompiledModel].
+/// Bindings for the LiteRT Next C API surface used by [CompiledModel].
+///
+/// The bundled runtime delegates directly to `package:litert/ffi.dart`
+/// (`@Native` bindings backed by `package:litert`'s build hook). On Android in
+/// Google Play services mode (`flutterLitert.runtime=playServices` or `auto`
+/// when Play services is chosen), [LiteRtBindings] binds dynamically to the
+/// `libflutter_litert_runtime.so` forwarder shim instead.
 final class LiteRtBindings {
+  /// Binds directly to `package:litert`'s `@Native` LiteRT C API functions.
+  LiteRtBindings.bundled()
+    : createEnvironment = ((numOptions, options, environment) =>
+          litert_ffi.LiteRtCreateEnvironment(
+            numOptions,
+            options.cast<litert_ffi.LiteRtEnvOption>(),
+            environment.cast<litert_ffi.LiteRtEnvironment>(),
+          )),
+      destroyEnvironment = ((environment) =>
+          litert_ffi.LiteRtDestroyEnvironment(environment.cast())),
+      createOptions = ((options) =>
+          litert_ffi.LiteRtCreateOptions(options.cast())),
+      destroyOptions = ((options) =>
+          litert_ffi.LiteRtDestroyOptions(options.cast())),
+      setOptionsHardwareAccelerators = ((options, hardwareAccelerators) =>
+          litert_ffi.LiteRtSetOptionsHardwareAccelerators(
+            options.cast(),
+            hardwareAccelerators,
+          )),
+      createOpaqueOptions = ((identifier, payload, deleter, options) =>
+          litert_ffi.LiteRtCreateOpaqueOptions(
+            identifier.cast<Char>(),
+            payload,
+            deleter,
+            options.cast(),
+          )),
+      destroyOpaqueOptions = ((options) =>
+          litert_ffi.LiteRtDestroyOpaqueOptions(options.cast())),
+      addOpaqueOptions = ((options, opaqueOptions) =>
+          litert_ffi.LiteRtAddOpaqueOptions(
+            options.cast(),
+            opaqueOptions.cast(),
+          )),
+      createModelFromFile = ((environment, filename, model) =>
+          litert_ffi.LiteRtCreateModelFromFile(
+            environment.cast(),
+            filename.cast<Char>(),
+            model.cast(),
+          )),
+      createModelFromBuffer = ((environment, bufferAddr, bufferSize, model) =>
+          litert_ffi.LiteRtCreateModelFromBuffer(
+            environment.cast(),
+            bufferAddr,
+            bufferSize,
+            model.cast(),
+          )),
+      destroyModel = ((model) => litert_ffi.LiteRtDestroyModel(model.cast())),
+      createCompiledModel = ((environment, model, options, compiledModel) =>
+          litert_ffi.LiteRtCreateCompiledModel(
+            environment.cast(),
+            model.cast(),
+            options.cast(),
+            compiledModel.cast(),
+          )),
+      destroyCompiledModel = ((compiledModel) =>
+          litert_ffi.LiteRtDestroyCompiledModel(compiledModel.cast())),
+      getModelSignature = ((model, signatureIndex, signature) =>
+          litert_ffi.LiteRtGetModelSignature(
+            model.cast(),
+            signatureIndex,
+            signature.cast(),
+          )),
+      getNumSignatureInputs = ((signature, numInputs) =>
+          litert_ffi.LiteRtGetNumSignatureInputs(
+            signature.cast(),
+            numInputs.cast(),
+          )),
+      getNumSignatureOutputs = ((signature, numOutputs) =>
+          litert_ffi.LiteRtGetNumSignatureOutputs(
+            signature.cast(),
+            numOutputs.cast(),
+          )),
+      getSignatureInputTensorByIndex = ((signature, index, tensor) =>
+          litert_ffi.LiteRtGetSignatureInputTensorByIndex(
+            signature.cast(),
+            index,
+            tensor.cast(),
+          )),
+      getSignatureOutputTensorByIndex = ((signature, index, tensor) =>
+          litert_ffi.LiteRtGetSignatureOutputTensorByIndex(
+            signature.cast(),
+            index,
+            tensor.cast(),
+          )),
+      getRankedTensorType = ((tensor, rankedTensorType) =>
+          litert_ffi.LiteRtGetRankedTensorType(
+            tensor.cast(),
+            rankedTensorType.cast<litert_ffi.LiteRtRankedTensorType>(),
+          )),
+      getCompiledModelInputBufferRequirements =
+          ((compiledModel, signatureIndex, inputIndex, requirements) =>
+              litert_ffi.LiteRtGetCompiledModelInputBufferRequirements(
+                compiledModel.cast(),
+                signatureIndex,
+                inputIndex,
+                requirements.cast(),
+              )),
+      getCompiledModelOutputBufferRequirements =
+          ((compiledModel, signatureIndex, outputIndex, requirements) =>
+              litert_ffi.LiteRtGetCompiledModelOutputBufferRequirements(
+                compiledModel.cast(),
+                signatureIndex,
+                outputIndex,
+                requirements.cast(),
+              )),
+      getTensorBufferRequirementsBufferSize = ((requirements, bufferSize) =>
+          litert_ffi.LiteRtGetTensorBufferRequirementsBufferSize(
+            requirements.cast(),
+            bufferSize.cast<Size>(),
+          )),
+      destroyTensorBufferRequirements = ((requirements) =>
+          litert_ffi.LiteRtDestroyTensorBufferRequirements(
+            requirements.cast(),
+          )),
+      createManagedTensorBufferFromRequirements =
+          ((environment, tensorType, requirements, buffer) =>
+              litert_ffi.LiteRtCreateManagedTensorBufferFromRequirements(
+                environment.cast(),
+                tensorType.cast<litert_ffi.LiteRtRankedTensorType>(),
+                requirements.cast(),
+                buffer.cast(),
+              )),
+      createTensorBufferFromHostMemory =
+          ((tensorType, hostBufferAddr, hostBufferSize, deallocator, buffer) =>
+              litert_ffi.LiteRtCreateTensorBufferFromHostMemory(
+                tensorType.cast<litert_ffi.LiteRtRankedTensorType>(),
+                hostBufferAddr,
+                hostBufferSize,
+                deallocator.cast(),
+                buffer.cast(),
+              )),
+      destroyTensorBuffer = ((buffer) =>
+          litert_ffi.LiteRtDestroyTensorBuffer(buffer.cast())),
+      getTensorBufferType = ((buffer, bufferType) =>
+          litert_ffi.LiteRtGetTensorBufferType(
+            buffer.cast(),
+            bufferType.cast<UnsignedInt>(),
+          )),
+      lockTensorBuffer = ((buffer, hostMemAddr, lockMode) =>
+          litert_ffi.LiteRtLockTensorBuffer(
+            buffer.cast(),
+            hostMemAddr,
+            lockMode,
+          )),
+      unlockTensorBuffer = ((buffer) =>
+          litert_ffi.LiteRtUnlockTensorBuffer(buffer.cast())),
+      runCompiledModel =
+          ((
+            compiledModel,
+            signatureIndex,
+            numInputBuffers,
+            inputBuffers,
+            numOutputBuffers,
+            outputBuffers,
+          ) => litert_ffi.LiteRtRunCompiledModel(
+            compiledModel.cast(),
+            signatureIndex,
+            numInputBuffers,
+            inputBuffers.cast(),
+            numOutputBuffers,
+            outputBuffers.cast(),
+          )),
+      isFullyAccelerated = ((compiledModel, fullyAccelerated) =>
+          litert_ffi.LiteRtCompiledModelIsFullyAccelerated(
+            compiledModel.cast(),
+            fullyAccelerated.cast<Bool>(),
+          )),
+      runCompiledModelAsync =
+          ((
+            compiledModel,
+            signatureIndex,
+            numInputBuffers,
+            inputBuffers,
+            numOutputBuffers,
+            outputBuffers,
+            asyncFlag,
+          ) => litert_ffi.LiteRtRunCompiledModelAsync(
+            compiledModel.cast(),
+            signatureIndex,
+            numInputBuffers,
+            inputBuffers.cast(),
+            numOutputBuffers,
+            outputBuffers.cast(),
+            asyncFlag.cast<Bool>(),
+          )),
+      getCompiledModelInputTensorLayout =
+          ((compiledModel, signatureIndex, inputIndex, layout) =>
+              litert_ffi.LiteRtGetCompiledModelInputTensorLayout(
+                compiledModel.cast(),
+                signatureIndex,
+                inputIndex,
+                layout.cast<litert_ffi.LiteRtLayout>(),
+              )),
+      getCompiledModelOutputTensorLayouts =
+          ((
+            compiledModel,
+            signatureIndex,
+            numLayouts,
+            layouts,
+            updateAllocation,
+          ) => litert_ffi.LiteRtGetCompiledModelOutputTensorLayouts(
+            compiledModel.cast(),
+            signatureIndex,
+            numLayouts,
+            layouts.cast<litert_ffi.LiteRtLayout>(),
+            updateAllocation != 0,
+          )),
+      hasTensorBufferEvent = ((buffer, hasEvent) =>
+          litert_ffi.LiteRtHasTensorBufferEvent(
+            buffer.cast(),
+            hasEvent.cast<Bool>(),
+          )),
+      getTensorBufferEvent = ((buffer, event) =>
+          litert_ffi.LiteRtGetTensorBufferEvent(buffer.cast(), event.cast())),
+      clearTensorBufferEvent = ((buffer) =>
+          litert_ffi.LiteRtClearTensorBufferEvent(buffer.cast())),
+      waitEvent = ((event, timeoutInMs) =>
+          litert_ffi.LiteRtWaitEvent(event.cast(), timeoutInMs)),
+      destroyEvent = ((event) => litert_ffi.LiteRtDestroyEvent(event.cast()));
+
   LiteRtBindings(DynamicLibrary dylib)
     : createEnvironment = dylib
           .lookupFunction<
@@ -523,4 +750,6 @@ final class LiteRtBindings {
   final void Function(Pointer<Void>) destroyEvent;
 }
 
-final litert = LiteRtBindings(litertDynamicLibrary);
+final litert = usesPlayServicesRuntime
+    ? LiteRtBindings(litertDynamicLibrary)
+    : LiteRtBindings.bundled();

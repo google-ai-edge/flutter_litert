@@ -148,27 +148,17 @@ dependencies {
     }
 }
 
-// LiteRT native libraries (Interpreter and CompiledModel), sourced directly from
-// Google's official Maven AARs (com.google.ai.edge.litert:litert and
-// litert-gpu, the 2.x line) instead of a hand-packaged release zip. Downloaded
-// at build time (not shipped in the pub package) and extracted as jniLibs.
-//
-// The litert AAR ships libLiteRt.so for arm64-v8a, armeabi-v7a, and x86_64.
-// The litert-gpu AAR ships the GPU accelerator, libLiteRtClGlAccelerator.so,
-// for the same three ABIs. We package it for arm64-v8a and x86_64 only, by
-// choice: the armeabi-v7a accelerator is untested here, and armeabi-v7a stays
-// fully supported on the CPU.
+// Classic TensorFlow Lite C library (Interpreter API) for Android, sourced from
+// Google's Maven AAR (com.google.ai.edge.litert:litert:1.4.0) as
+// libtensorflowlite_jni.so. CompiledModel's libLiteRt.so and
+// libLiteRtClGlAccelerator.so are bundled by package:litert's Dart build hook
+// instead, avoiding any filename/SONAME collision with libLiteRt.so.
 //
 // Why fetch+extract rather than a normal Gradle `implementation` dependency:
-// Dart binds these libraries directly and never needs the AAR's Java, and
-// flutterLitert.runtime=auto cannot link that Java alongside
+// Dart binds libtensorflowlite_jni.so directly and never needs the AAR's Java,
+// and flutterLitert.runtime=auto cannot link that Java alongside
 // play-services-litert.
-//
-// Only the .so files are extracted, so the AARs' LICENSE and
-// THIRD_PARTY_NOTICE.txt (identical in litert and litert-gpu 2.3.2) ship
-// byte-for-byte in android/licenses/litert-<version>/ instead. When this
-// version changes, replace that folder with the new AAR's two files.
-val litertNextVersion = "2.3.2"
+val tfliteInterpreterVersion = "1.4.0"
 
 // The GPU accelerator is bundled by default. Apps that do not use it can set
 // flutterLitert.bundleGpuAccelerator=false in android/gradle.properties.
@@ -269,21 +259,14 @@ abstract class DownloadLitertJniTask : DefaultTask() {
     @TaskAction
     fun download() {
         val version = litertVersion.get()
-        val shouldBundleGpu = bundleGpuAccelerator.get()
         val qualcommNpuDir = qualcommNpuRuntimeDir.orNull?.asFile
         val outDir = outputDir.get().asFile
-        // Since 2.3.0 the GPU accelerator ships in litert-gpu, not litert.
-        val artifacts = buildList {
-            add("litert")
-            if (shouldBundleGpu) add("litert-gpu")
-        }
         val libraryNames = buildList {
-            add("libLiteRt.so")
-            if (shouldBundleGpu) add("libLiteRtClGlAccelerator.so")
+            add("libtensorflowlite_jni.so")
             if (qualcommNpuDir != null) add("Qualcomm NPU JIT runtime")
         }.joinToString()
         logger.lifecycle(
-            "[flutter_litert] Downloading LiteRT Next native libraries " +
+            "[flutter_litert] Downloading Android Interpreter native libraries " +
                 "($libraryNames) from Maven $version..."
         )
         if (outDir.exists() && !outDir.deleteRecursively()) {
@@ -293,37 +276,26 @@ abstract class DownloadLitertJniTask : DefaultTask() {
         }
         outDir.mkdirs()
         temporaryDir.mkdirs()
-        artifacts.forEach { artifact ->
-            val aar = File(temporaryDir, "$artifact-$version.aar")
-            val url = "https://dl.google.com/dl/android/maven2/com/google/ai/edge/" +
-                "litert/$artifact/$version/$artifact-$version.aar"
-            fileSystemOperations.delete {
-                delete(aar)
+        val aar = File(temporaryDir, "litert-$version.aar")
+        val url = "https://dl.google.com/dl/android/maven2/com/google/ai/edge/" +
+            "litert/litert/$version/litert-$version.aar"
+        fileSystemOperations.delete {
+            delete(aar)
+        }
+        downloadWithRetry(url, aar)
+        fileSystemOperations.copy {
+            from(archiveOperations.zipTree(aar)) {
+                include(
+                    "jni/arm64-v8a/libtensorflowlite_jni.so",
+                    "jni/armeabi-v7a/libtensorflowlite_jni.so",
+                    "jni/x86_64/libtensorflowlite_jni.so"
+                )
+                // Strip the AAR's leading "jni/" so files land at the jniLibs
+                // layout <abi>/libtensorflowlite_jni.so.
+                eachFile { path = path.substringAfter("jni/") }
+                includeEmptyDirs = false
             }
-            downloadWithRetry(url, aar)
-            fileSystemOperations.copy {
-                from(archiveOperations.zipTree(aar)) {
-                    // Android emulators do not provide working OpenCL. If this
-                    // accelerator registers but cannot initialize, a combined GPU
-                    // and CPU compilation can fail instead of falling back inside
-                    // LiteRT. The Dart fallback factories catch that error and
-                    // retry CPU-only.
-                    include("jni/**/libLiteRt.so")
-                    // litert-gpu also ships an armeabi-v7a accelerator; it is
-                    // left out on purpose (see the comment on litertNextVersion).
-                    if (shouldBundleGpu) {
-                        include(
-                            "jni/arm64-v8a/libLiteRtClGlAccelerator.so",
-                            "jni/x86_64/libLiteRtClGlAccelerator.so"
-                        )
-                    }
-                    // Strip the AAR's leading "jni/" so files land at the jniLibs
-                    // layout <abi>/libLiteRt*.so.
-                    eachFile { path = path.substringAfter("jni/") }
-                    includeEmptyDirs = false
-                }
-                into(outDir)
-            }
+            into(outDir)
         }
 
         val qualcommNpuLibraries = if (qualcommNpuDir != null) {
@@ -390,28 +362,17 @@ abstract class DownloadLitertJniTask : DefaultTask() {
         }
 
         val expectedLibraries = mutableListOf(
-            "arm64-v8a/libLiteRt.so",
-            "armeabi-v7a/libLiteRt.so",
-            "x86_64/libLiteRt.so"
+            "arm64-v8a/libtensorflowlite_jni.so",
+            "armeabi-v7a/libtensorflowlite_jni.so",
+            "x86_64/libtensorflowlite_jni.so"
         )
-        if (shouldBundleGpu) {
-            expectedLibraries += listOf(
-                "arm64-v8a/libLiteRtClGlAccelerator.so",
-                "x86_64/libLiteRtClGlAccelerator.so"
-            )
-        }
         expectedLibraries += qualcommNpuLibraries.map { "arm64-v8a/$it" }
         val unexpectedLibraries = buildList {
-            if (shouldBundleGpu) {
-                add("armeabi-v7a/libLiteRtClGlAccelerator.so")
-            } else {
-                addAll(
-                    listOf(
-                        "arm64-v8a/libLiteRtClGlAccelerator.so",
-                        "armeabi-v7a/libLiteRtClGlAccelerator.so",
-                        "x86_64/libLiteRtClGlAccelerator.so"
-                    )
-                )
+            // libLiteRt.so and libLiteRtClGlAccelerator.so are delivered by
+            // package:litert's build hook and must not collide in jniLibs.
+            for (abi in listOf("arm64-v8a", "armeabi-v7a", "x86_64")) {
+                add("$abi/libLiteRt.so")
+                add("$abi/libLiteRtClGlAccelerator.so")
             }
             if (qualcommNpuDir == null) {
                 File(outDir, "arm64-v8a").listFiles()
@@ -471,7 +432,7 @@ if (!packageBundledRuntime) {
     }
 } else {
     val downloadLitertJni = tasks.register<DownloadLitertJniTask>("downloadLitertJni") {
-        litertVersion.set(litertNextVersion)
+        litertVersion.set(tfliteInterpreterVersion)
         bundleGpuAccelerator.set(shouldBundleGpuAccelerator)
         if (qualcommNpuRuntimeDirectory != null) {
             qualcommNpuRuntimeDir.fileValue(qualcommNpuRuntimeDirectory)

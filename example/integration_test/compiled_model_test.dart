@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:flutter_litert/native.dart';
 import 'package:flutter_litert/src/bindings/litert_loader.dart'
-    show litertRuntimeDir, macOsCoreMlNpuAcceleratorPath;
+    show macOsCoreMlNpuAcceleratorPath;
 
 /// End-to-end CompiledModel (LiteRT Next) checks inside a real app process.
 ///
@@ -45,11 +45,8 @@ void main() {
         markTestSkipped('Bundle-origin check is for desktop bundling.');
         return;
       }
-      // Force the lazy loader, then assert the library it actually dlopen'd
-      // came from inside the built app, and not from the loader's
-      // package-checkout fallback, which exists in CI/dev environments but not
-      // in shipped apps. This is what makes a green run prove the bundling
-      // worked.
+      // Compile once to exercise package:litert's @Native bindings, then assert
+      // the LiteRT native asset was bundled into the built app.
       CompiledModel.fromBuffer(
         modelBytes,
         accelerators: {Accelerator.cpu},
@@ -57,30 +54,25 @@ void main() {
       final execDir = File(Platform.resolvedExecutable).parent;
 
       if (Platform.isMacOS) {
-        // CocoaPods and SwiftPM both ship libLiteRt.dylib as a *resource*, so
-        // unlike the CMake desktops its directory depends on which resource
-        // layout the toolchain picked (the candidates in delegateBundlePaths).
-        // Assert containment in the .app rather than one fixed path; what must
-        // not happen is resolving to the package checkout outside it.
-        final contentsDir = execDir.parent.resolveSymbolicLinksSync();
-        expect(litertRuntimeDir, isNotNull);
+        final frameworkBinary = File(
+          '${execDir.parent.path}/Frameworks/LiteRt.framework/LiteRt',
+        );
         expect(
-          litertRuntimeDir,
-          startsWith(contentsDir),
+          frameworkBinary.existsSync(),
+          isTrue,
           reason:
-              'runtime resolved outside the app bundle, so the podspec '
-              'resource bundling did not take effect',
+              'expected package:litert native asset at ${frameworkBinary.path}',
         );
         return;
       }
 
-      // CMake bundled_libraries puts the runtime next to the executable.
-      final expectedDir = Platform.isLinux
-          ? '${execDir.path}/lib'
-          : execDir.path;
+      final bundledLib = Platform.isLinux
+          ? File('${execDir.path}/lib/libLiteRt.so')
+          : File('${execDir.path}/libLiteRt.dll');
       expect(
-        litertRuntimeDir,
-        Directory(expectedDir).resolveSymbolicLinksSync(),
+        bundledLib.existsSync(),
+        isTrue,
+        reason: 'expected package:litert native asset at ${bundledLib.path}',
       );
     });
 
