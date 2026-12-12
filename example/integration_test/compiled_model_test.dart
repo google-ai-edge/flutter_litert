@@ -25,6 +25,7 @@ void main() {
   late Uint8List modelBytes;
 
   late Uint8List segModelBytes;
+  late Uint8List typedModelBytes;
 
   setUpAll(() async {
     final data = await rootBundle.load('assets/simple_model.tflite');
@@ -35,6 +36,11 @@ void main() {
 
     final segData = await rootBundle.load('assets/selfie_multiclass.tflite');
     segModelBytes = segData.buffer.asUint8List();
+
+    final typedData = await rootBundle.load(
+      'assets/compiled_model_typed_io.tflite',
+    );
+    typedModelBytes = typedData.buffer.asUint8List();
   });
 
   group('CompiledModel (LiteRT Next)', () {
@@ -292,8 +298,243 @@ void main() {
       final output = await cm.runAsync([input]);
       expect(output[0][0], closeTo(7.0, 1e-3));
     });
+
+    testWidgets('runTyped reads and writes every element type', (tester) async {
+      final cm = CompiledModel.fromBuffer(
+        typedModelBytes,
+        accelerators: {Accelerator.cpu},
+      );
+      addTearDown(cm.close);
+
+      // compiled_model_typed_io.tflite has one [4] input per type below; each
+      // output is `x * 2 + 1` in the input's type (`!x` for bool).
+      expect(cm.inputTensorTypes.toSet(), _typedIoTypes);
+      expect(cm.outputTensorTypes.toSet(), _typedIoTypes);
+      expect(cm.inputShapes, everyElement(equals([4])));
+      expect(cm.outputShapes, everyElement(equals([4])));
+      for (var i = 0; i < cm.inputCount; i++) {
+        expect(
+          cm.inputByteSizes[i],
+          4 * _elementSize(cm.inputTensorTypes[i]),
+          reason: '${cm.inputTensorTypes[i]}',
+        );
+      }
+
+      final inputs = [for (final t in cm.inputTensorTypes) _typedRamp(t)];
+      void checkOutputs(List<TypedData> outputs) {
+        expect(outputs, hasLength(cm.outputCount));
+        for (var i = 0; i < cm.outputCount; i++) {
+          final type = cm.outputTensorTypes[i];
+          expect(
+            _listKind(outputs[i]),
+            _listKind(_typedRamp(type)),
+            reason: '$type',
+          );
+          expect(outputs[i], _typedExpected(type), reason: '$type');
+        }
+      }
+
+      checkOutputs(cm.runTyped(inputs));
+      checkOutputs(await cm.runTypedAsync(inputs));
+
+      // The Float32-only APIs refuse a model with other element types.
+      expect(() => cm.run([Float32List(4)]), throwsUnsupportedError);
+      expect(() => cm.runAsync([Float32List(4)]), throwsUnsupportedError);
+      // The wrong list type or length for a tensor is an ArgumentError.
+      final wrongType = List<TypedData>.of(inputs);
+      final int8Index = cm.inputTensorTypes.indexOf(TensorType.int8);
+      wrongType[int8Index] = Uint8List(4);
+      expect(() => cm.runTyped(wrongType), throwsArgumentError);
+      final wrongLength = List<TypedData>.of(inputs);
+      wrongLength[int8Index] = Int8List(3);
+      expect(() => cm.runTyped(wrongLength), throwsArgumentError);
+      expect(() => cm.runTyped(inputs.sublist(1)), throwsArgumentError);
+    });
+
+    testWidgets('runTyped matches run on a float32 model', (tester) async {
+      final cm = CompiledModel.fromBuffer(
+        modelBytes,
+        accelerators: {Accelerator.cpu},
+      );
+      addTearDown(cm.close);
+
+      expect(cm.inputTensorTypes, [TensorType.float32]);
+      expect(cm.outputTensorTypes, [TensorType.float32]);
+      final input = Float32List(cm.inputByteSizes[0] ~/ 4);
+      input[0] = 3.0;
+      final typed = cm.runTyped([input]);
+      expect(typed.single, isA<Float32List>());
+      expect(typed.single, cm.run([input]).single);
+    });
+
+    testWidgets('reports LiteRT 2.4.1 runtime information', (tester) async {
+      final cm = CompiledModel.fromBuffer(
+        modelBytes,
+        accelerators: {Accelerator.cpu},
+      );
+      addTearDown(cm.close);
+
+      final abiVersion = CompiledModel.runtimeAbiVersion;
+      // ignore: avoid_print
+      print('LiteRtGetRuntimeAbiVersion: $abiVersion');
+      expect(abiVersion, isNotEmpty);
+
+      expect(cm.lastInferenceDurationNanoseconds, -1);
+      final input = Float32List(cm.inputByteSizes[0] ~/ 4);
+      input[0] = 3.0;
+      expect(cm.run([input])[0][0], closeTo(7.0, 1e-3));
+      expect(cm.lastInferenceDurationNanoseconds, greaterThanOrEqualTo(0));
+
+      // Every op of a CPU model runs on the CPU.
+      expect(cm.isNonCpuFullyAccelerated, isFalse);
+
+      final metrics = cm.delegationMetrics;
+      // ignore: avoid_print
+      print('Delegation metrics: $metrics');
+      expect(metrics.totalNodeCount, greaterThan(0));
+      for (final a in metrics.accelerators) {
+        expect(
+          a.delegatedNodeCount,
+          inInclusiveRange(0, metrics.totalNodeCount),
+        );
+        expect(a.partitionCount, greaterThanOrEqualTo(0));
+      }
+
+      // Registration is for the NPU; the CPU ignores it, and unregistering an
+      // unregistered buffer succeeds.
+      cm.registerInputBuffer(0);
+      cm.registerOutputBuffer(0);
+      expect(cm.run([input])[0][0], closeTo(7.0, 1e-3));
+      cm.unregisterInputBuffer(0);
+      cm.unregisterOutputBuffer(0);
+      cm.unregisterOutputBuffer(0);
+      expect(() => cm.registerInputBuffer(1), throwsRangeError);
+      expect(() => cm.unregisterOutputBuffer(-1), throwsRangeError);
+    });
+
+    testWidgets('CPU options compile and keep the results', (tester) async {
+      for (final options in const [
+        CpuOptions(numThreads: 2),
+        CpuOptions(numThreads: 1, xnnPackFlags: 0),
+        CpuOptions(kernelMode: CpuKernelMode.builtin),
+        CpuOptions(
+          kernelMode: CpuKernelMode.reference,
+          hintFullyDelegatedToSingleDelegate: true,
+        ),
+      ]) {
+        final cm = CompiledModel.fromBufferWithConfig(
+          modelBytes,
+          config: CompiledModelConfig.cpu(cpuOptions: options),
+        );
+        try {
+          expect(cm.requestedConfig?.cpuOptions, options);
+          final input = Float32List(cm.inputByteSizes[0] ~/ 4);
+          input[0] = 3.0;
+          expect(cm.run([input])[0][0], closeTo(7.0, 1e-3), reason: '$options');
+        } finally {
+          cm.close();
+        }
+      }
+      expect(
+        () => CompiledModel.fromBufferWithConfig(
+          modelBytes,
+          config: const CompiledModelConfig.cpu(
+            cpuOptions: CpuOptions(numThreads: -1),
+          ),
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    testWidgets('GPU options yield a working model with CPU fallback', (
+      tester,
+    ) async {
+      const options = GpuOptions(
+        priority: GpuPriority.low,
+        waitType: GpuWaitType.passive,
+        numStepsOfCommandBufferPreparations: 1,
+        hintFullyDelegatedToSingleDelegate: true,
+      );
+      final cm = await CompiledModel.fromBufferWithConfigAsync(
+        modelBytes,
+        config: const CompiledModelConfig.gpuWithCpuFallback(
+          gpuOptions: options,
+        ),
+      );
+      addTearDown(cm.close);
+
+      expect(cm.requestedConfig?.gpuOptions, options);
+      final input = Float32List(cm.inputByteSizes[0] ~/ 4);
+      input[0] = 3.0;
+      expect(cm.run([input])[0][0], closeTo(7.0, 1e-3));
+    });
   });
 }
+
+/// The element types of compiled_model_typed_io.tflite's inputs and outputs.
+const _typedIoTypes = {
+  TensorType.int8,
+  TensorType.uint8,
+  TensorType.int16,
+  TensorType.uint16,
+  TensorType.int32,
+  TensorType.uint32,
+  TensorType.int64,
+  TensorType.boolean,
+  TensorType.float16,
+  TensorType.float32,
+  TensorType.float64,
+};
+
+int _elementSize(TensorType type) => switch (type) {
+  TensorType.int8 || TensorType.uint8 || TensorType.boolean => 1,
+  TensorType.int16 || TensorType.uint16 || TensorType.float16 => 2,
+  TensorType.int64 || TensorType.float64 => 8,
+  _ => 4,
+};
+
+/// `[0, 1, 2, 3]` as the typed list a [type] tensor takes (`[true, false,
+/// true, false]` for bool, the raw bits for float16).
+TypedData _typedRamp(TensorType type) => switch (type) {
+  TensorType.int8 => Int8List.fromList([0, 1, 2, 3]),
+  TensorType.uint8 => Uint8List.fromList([0, 1, 2, 3]),
+  TensorType.int16 => Int16List.fromList([0, 1, 2, 3]),
+  TensorType.uint16 => Uint16List.fromList([0, 1, 2, 3]),
+  TensorType.int32 => Int32List.fromList([0, 1, 2, 3]),
+  TensorType.uint32 => Uint32List.fromList([0, 1, 2, 3]),
+  TensorType.int64 => Int64List.fromList([0, 1, 2, 3]),
+  TensorType.boolean => Uint8List.fromList([1, 0, 1, 0]),
+  // IEEE 754 half precision 0.0, 1.0, 2.0 and 3.0.
+  TensorType.float16 => Uint16List.fromList([0x0000, 0x3C00, 0x4000, 0x4200]),
+  TensorType.float32 => Float32List.fromList([0, 1, 2, 3]),
+  TensorType.float64 => Float64List.fromList([0, 1, 2, 3]),
+  _ => throw ArgumentError.value(type, 'type'),
+};
+
+/// The typed list interface [d] implements. Compared instead of
+/// `runtimeType`, which is a private view class (such as `_Int32ArrayView`)
+/// when the list is a view on a larger buffer.
+String _listKind(TypedData d) => switch (d) {
+  Int8List() => 'Int8List',
+  Uint8List() => 'Uint8List',
+  Int16List() => 'Int16List',
+  Uint16List() => 'Uint16List',
+  Int32List() => 'Int32List',
+  Uint32List() => 'Uint32List',
+  Int64List() => 'Int64List',
+  Uint64List() => 'Uint64List',
+  Float32List() => 'Float32List',
+  Float64List() => 'Float64List',
+  _ => d.runtimeType.toString(),
+};
+
+/// What the model returns for [_typedRamp]: `[1, 3, 5, 7]`, `!x` for bool.
+List<num> _typedExpected(TensorType type) => switch (type) {
+  TensorType.boolean => [0, 1, 0, 1],
+  // Half precision 1.0, 3.0, 5.0 and 7.0.
+  TensorType.float16 => [0x3C00, 0x4200, 0x4500, 0x4700],
+  _ => [1, 3, 5, 7],
+};
 
 /// Whether [e] means "the GPU accelerator can't run here", as opposed to a
 /// real failure.

@@ -16,7 +16,16 @@ The patch also exports a thread-local delegated-node counter. The iOS
 accelerator-registration bridge reads it after compilation and rejects a
 zero-node Core ML result rather than silently returning CPU-only inference.
 It is deliberately separate from `coreml_mean_padding.patch`; the iOS build
-workflow applies both patches to TensorFlow v2.21.0.
+workflow applies both patches to TensorFlow v2.22.0.
+
+Rebased for v2.22.0 with full diff context. The old zero-context form
+(`git apply --unidiff-zero`) still "applied cleanly" at v2.22.0, but the
+upstream file moved: the `build:useCpuAndNeuralEngine:` overload landed inside
+`saveModel:` and the two `FlutterTfLiteCoreMl*` functions landed under the
+`#error` branch of `IsNeuralEngineAvailable()`, so the iOS device build failed
+to compile. The changed lines are identical to the v2.21.0 patch; only their
+positions moved (the NPU entry points now follow the anonymous namespace that
+holds `IsNeuralEngineAvailable()`, as before).
 
 The matching workflow is `build-coreml-ios.yml`. It builds an arm64 device
 slice and a universal arm64+x86_64 simulator slice, then verifies the new NPU
@@ -238,11 +247,14 @@ framework from the same TensorFlow version with this patch applied.
 
 **Packaged macOS artifact.** The dylib committed at
 `macos/flutter_litert/Sources/flutter_litert/Resources/libtensorflowlite_coreml-mac.dylib`
-was rebuilt from TensorFlow `v2.21.0` by
-[workflow run 42666219391](https://github.com/google-ai-edge/flutter_litert/actions/runs/42666219391)
-with this patch applied. Its SHA-256 is
-`7b2cc71c071036c9bb7fc7f13a089bbdd03c4d1afaea661364a19a9dbd56a937`.
-The previous `v2.20.0` build, from
+was rebuilt from TensorFlow `v2.22.0` by
+`build-coreml-macos.yml` run 48699777460 on the sandbox repository
+`hugocornellier/flutter_litert-ci-desk2412` with this patch applied. Its SHA-256 is
+`2057646f2c823840d2ead661d6e0fd14dcbf3617948e01f2f67e751d8b3ae15f`.
+The `v2.21.0` build, from
+[workflow run 42666219391](https://github.com/google-ai-edge/flutter_litert/actions/runs/42666219391),
+had SHA-256 `7b2cc71c071036c9bb7fc7f13a089bbdd03c4d1afaea661364a19a9dbd56a937`.
+The earlier `v2.20.0` build, from
 [workflow run 30707513086](https://github.com/google-ai-edge/flutter_litert/actions/runs/30707513086),
 had SHA-256 `c33c4e904613aed37a409b2805db7099edc4a8952f3e4794f5e84e58c5654580`.
 
@@ -256,9 +268,67 @@ CoreML choices. `coreml_delegate_test.dart` uses the species classifier to
 assert that this global-MEAN path stays delegated instead of silently retrying
 on CPU.
 
+## rules_apple_rules_python_py_rules.patch
+
+Makes the Python tools of `rules_apple` 3.5.1 (`codesigningtool`, `bundletool`,
+`plisttool` and the others under `tools/`) load `py_binary`, `py_library` and
+`py_test` from `@rules_python` instead of using Bazel's built-in rules. Like the
+two patches below it patches a Bazel dependency, not the TensorFlow tree.
+
+**Why.** TF v2.22.0 moved to a newer `rules_python` and its `.bazelrc` sets
+`bootstrap_impl=script`. The Python toolchain then hands every `py_binary` the
+`rules_python` launcher template, whose placeholders (`%interpreter_args%`,
+`%runtime_venv_symlinks%`) only `rules_python`'s own `py_binary` fills in.
+`rules_apple` 3.5.1 declares its tools with Bazel 7's built-in `py_binary`, so
+the launcher runs `python3 '%interpreter_args%'` and the first `SignBinary` of
+a `macos_dylib` (the macOS Core ML and Metal delegate dylibs) fails with
+`can't open file '.../%interpreter_args%'`. `bootstrap_impl=system_python`
+only moves the failure ("dictionary update sequence element #0 has length 1").
+Later `rules_apple` releases load these rules from `@rules_python`; this patch
+does the same for 3.5.1. Reproduced locally at v2.22.0: an unpatched
+`bazel build @build_bazel_rules_apple//tools/codesigningtool` produces a
+launcher that fails with that error, the patched one prints the tool's usage.
+
+**What it does.** Adds `load("@rules_python//python:<rule>.bzl", "<rule>")`
+for each of `py_binary`, `py_library` and `py_test` that a `rules_apple` BUILD
+file uses, at the top of the 19 files that use them. Nothing else changes.
+
+**How it is applied.** `scripts/patch_tf_rules_apple.sh <tf-src>` copies the
+patch into the checkout's `third_party/` and adds it as `patch_file` to the
+`build_bazel_rules_apple` archive in `tensorflow/workspace2.bzl` (SHA-256 still
+checked; the script fails unless the checkout fetches `rules_apple` 3.5.1 at
+the pinned SHA-256). It runs in `build-tflite-ios.yml`, `build-coreml-ios.yml`,
+`build-metal-macos.yml` and `build-coreml-macos.yml`.
+`scripts/show_tf_apple_deps.sh` reports whether the fetched `rules_apple`
+carries it.
+
+## ios.bzl internal load at v2.22.0 (script, no patch file)
+
+TF v2.22.0's `tensorflow/lite/ios/ios.bzl` loads `apple_static_xcframework`
+from a Google-internal label, `//tools/build_defs/apple:apple_xcframework.bzl`,
+which the public tree does not have (TF master still has it). Every target in
+`//tensorflow/lite/ios` then fails to load: "'tools/build_defs/apple' is not a
+package" (`build-tflite-ios.yml` run 48699770775). `rules_apple` exports the
+same rule from `//apple:apple.bzl`, so `scripts/patch_tf_ios_bzl.sh <tf-src>`
+rewrites that one load line to `@build_bazel_rules_apple//apple:apple.bzl`.
+Only `tflite_ios_xcframework` uses the rule; the frameworks built here
+(`ios_static_framework`) do not, so their contents do not change. The script
+leaves a checkout without the internal load (v2.21.0 and earlier) as is. It
+runs in `build-tflite-ios.yml` and `build-coreml-ios.yml`.
+
+## Version string at v2.22.0 (no patch)
+
+TF v2.22.0's Bazel builds stamp `TfLiteVersion()` with the wheel version
+suffix of `@tf_wheel_version_suffix`, which defaults to `-dev0+selfbuilt`
+(the macOS arm64 slice reported `2.22.0-dev0+selfbuilt`). The Apple runtime
+builds pass `--repo_env=ML_WHEEL_TYPE=release`, which makes the suffix empty,
+so `Interpreter.version` is `2.22.0` on every slice, as the CMake-built macOS
+x86_64 slice already reports. `build-tflite-c-macos.yml` checks the exact
+string.
+
 ## apple_support_objc_compile_actions.patch
 
-Makes the Apple C/C++ toolchain of TensorFlow v2.21.0 pass its compile flags
+Makes the Apple C/C++ toolchain of TensorFlow v2.21.0 and v2.22.0 pass its compile flags
 and Xcode environment to Objective-C and Objective-C++ actions. Unlike the
 other patches here, it patches Bazel's `apple_support` dependency, not the
 TensorFlow tree.
@@ -285,6 +355,17 @@ list, and `objc-executable` to the dynamic link action list, wherever they are
 missing, as `rules_cc` 0.2.13 (the version `apple_support` 1.24.5 requires)
 already does. With a newer `rules_cc` the additions are no-ops.
 
+**Status at v2.22.0.** TF v2.22.0 still pins `apple_support` 1.24.5 at the same
+SHA-256, so the script and patch apply unchanged. It also pins `rules_cc` 0.2.20
+(`tensorflow/workspace3.bzl`), whose `all_cc_compile_actions` already lists
+`objc-compile` and `objc++-compile` and whose `cc_link_executable_actions` lists
+`objc-executable`, so at v2.22.0 the patch adds nothing. It stays applied as a
+guard: if a later TF resolves an older `rules_cc` again, the Objective-C(++)
+compiles keep working. `scripts/show_tf_apple_deps.sh` prints, after each Apple
+bazel build, the `rules_cc` that build fetched and whether its action groups
+already carry the Objective-C actions, so every build log records whether the
+patch is still needed.
+
 **How it is applied.** `scripts/patch_tf_apple_support.sh <tf-src>` copies the
 patch into the checkout's `third_party/` and adds it as `patch_file` to the
 `build_bazel_apple_support` archive in `tensorflow/workspace2.bzl`, so Bazel
@@ -303,8 +384,9 @@ did. Like `apple_support_objc_compile_actions.patch` it patches a Bazel
 dependency (`pthreadpool`, which TensorFlow also fetches for the CMake build),
 not the TensorFlow tree.
 
-**Why.** TF v2.21.0 pins pthreadpool `0e6ca13779b57d397a5ba6bfdcaa8a275bc8ea2e`,
-which removed the Grand Central Dispatch backend (`src/gcd.c`) that v2.20.0's pin
+**Why.** TF v2.21.0 pins pthreadpool `0e6ca13779b57d397a5ba6bfdcaa8a275bc8ea2e`
+and TF v2.22.0 pins `15a6644ba1c45f1acc16ac1e883efc3e56c6bed2`. Neither has the
+backend v2.20.0's pin had: upstream removed the Grand Central Dispatch backend (`src/gcd.c`) that v2.20.0's pin
 used on iOS and macOS. Apple builds now use `src/pthreads.c`: a worker that
 finds no work spins `PTHREADPOOL_SPIN_PAUSE_ITERATIONS` times and then waits on
 a condition variable, and the main thread has to signal it for the next
@@ -355,13 +437,23 @@ work spins for well under a millisecond after the last parallel section and
 then sleeps as before. CPU use between inferences is unchanged beyond that.
 
 **How it is applied.** `scripts/patch_tf_pthreadpool.sh <tf-src>` copies the
-patch into the checkout's `third_party/` and registers it twice: as
-`patch_file` on the `pthreadpool` archive in `tensorflow/workspace2.bzl` for the
+patch next to the pthreadpool pin and registers it twice: as `patch_file` on
+the `pthreadpool` archive in `third_party/xla/third_party/pthreadpool/workspace.bzl`
+(TF v2.22.0 moved the pin from `tensorflow/workspace2.bzl` into the vendored XLA
+tree, loaded as `@xla//third_party/pthreadpool:workspace.bzl`) for the
 Bazel builds (iOS frameworks, macOS arm64 dylib), and as a `PATCH_COMMAND` on
 the `ExternalProject` in `tensorflow/lite/cmake/DownloadPThreadPool.cmake` for
 the CMake build (macOS x86_64 dylib). The archive's SHA-256 is still checked,
 and the script fails if the checkout pins a different pthreadpool commit, so a
-`TF_VERSION` bump has to re-check the patch. It runs after the TensorFlow clone
+`TF_VERSION` bump has to re-check the patch. The patch applies to the v2.22.0
+pin unchanged. Between the two pins upstream changed `src/pthreads.c` only in
+code the patch leaves alone (sequentially consistent ordering on the futex
+path, unique `thread_id`s when fewer threads than the pool size run a job, and
+`pthreadpool_destroy` joining its own threads), and the patched file keeps all
+of it.
+After each build, `scripts/show_tf_apple_deps.sh --require-pthreadpool-patch`
+(Bazel) and a grep of the `pthreadpool-source` tree (CMake) fail the job if the
+compiled source does not carry the patch. It runs after the TensorFlow clone
 in `build-tflite-ios.yml` and in both compile jobs of `build-tflite-c-macos.yml`.
 Linux and Windows builds are not patched: they keep the futex and Windows
 backends, which the GCD removal did not change.

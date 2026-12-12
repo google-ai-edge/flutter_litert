@@ -1,6 +1,6 @@
 #!/bin/bash
-# Wraps the LiteRT iOS dylibs (runtime built from source, Metal accelerator
-# from Google's release; see .github/workflows/build-litert-ios.yml) into
+# Wraps the LiteRT iOS dylibs (Google's runtime-only build and Metal
+# accelerator; see .github/workflows/build-litert-ios.yml) into
 # conventional .framework bundles and assembles framework-type xcframeworks.
 #
 # Both distribution channels ship these framework-wrapped variants: CocoaPods
@@ -26,8 +26,8 @@ set -euo pipefail
 
 PREBUILT=$1
 OUT=$2
-# Bundle version: the LiteRT release the runtime is built from.
-VERSION=2.3.2
+# Bundle version: the LiteRT release the runtime comes from.
+VERSION=2.4.1
 # Google builds LiteRT (including the closed-source Metal accelerator) for
 # iOS 15.0 and later.
 MIN_IOS=15.0
