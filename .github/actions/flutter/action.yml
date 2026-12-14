@@ -18,6 +18,32 @@ inputs:
 runs:
   using: composite
   steps:
+    # flutter-action's setup script unpacks the Windows SDK zip with unzip,
+    # which Git for Windows 2.56.1.windows.2 no longer ships: the Windows
+    # images from 20261207 on lack it (actions/runner-images#15504,
+    # subosito/flutter-action#408), and on a cache miss setup fails with
+    # "unzip: command not found". Windows' own tar.exe (bsdtar) unpacks
+    # zip files, so a stand-in for the one call the script makes goes on
+    # the PATH. cargo-bins/cargo-binstall#2914 does the same.
+    - name: Provide unzip on Windows
+      if: runner.os == 'Windows'
+      shell: bash
+      # GITHUB_PATH only gets a fixed directory under RUNNER_TEMP.
+      run: | # zizmor: ignore[github-env]
+        set -euo pipefail
+        if ! command -v unzip >/dev/null; then
+          dir="$(cygpath -u "$RUNNER_TEMP")/unzip-stand-in"
+          mkdir -p "$dir"
+          tar_exe="$(cygpath -S)/tar.exe"
+          # setup.sh only runs `unzip -q -o FILE -d DIR`: refuse anything else.
+          printf '%s\n' '#!/bin/sh' \
+            '[ "$#" = 5 ] && [ "$1" = -q ] && [ "$2" = -o ] && [ "$4" = -d ] \' \
+            '  || { echo "unzip stand-in: only -q -o FILE -d DIR is supported" >&2; exit 2; }' \
+            "exec \"$tar_exe\" -xf \"\$3\" -C \"\$5\"" > "$dir/unzip"
+          chmod +x "$dir/unzip"
+          cygpath -w "$dir" >> "$GITHUB_PATH"
+          echo "unzip is missing; using tar.exe through $dir/unzip"
+        fi
     # The cache keys and paths flutter-action would use; installs nothing.
     # Should this fail, the setup below downloads the SDK.
     - id: keys

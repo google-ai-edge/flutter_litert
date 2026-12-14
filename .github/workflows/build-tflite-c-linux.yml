@@ -16,11 +16,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      TF_VERSION: v2.21.0
-      TF_VERSION_NUMBER: 2.21.0
+      TF_VERSION: v2.22.0
+      TF_VERSION_NUMBER: 2.22.0
       MAX_GLIBC: '2.38'
       OLD_LIB: linux/lib/libtensorflowlite_c-linux.so
-      OLD_VERSION: 2.21.0
+      OLD_VERSION: 2.22.0
       OUT: out
 
     steps:
@@ -57,7 +57,8 @@ jobs:
             -DTFLITE_ENABLE_XNNPACK=ON \
             -DTENSORFLOW_SOURCE_DIR="$GITHUB_WORKSPACE/tf-src" \
             2>&1 | tee configure.log
-          # Trap: without TENSORFLOW_SOURCE_DIR, v2.21.0 silently clones v2.19.0.
+          # Trap: from v2.21.0 on, without TENSORFLOW_SOURCE_DIR CMake silently
+          # clones and builds TF v2.19.0.
           if grep -q "Downloading TensorFlow repository" configure.log; then
             echo "::error::CMake fetched its own TensorFlow clone"; exit 1
           fi
@@ -84,7 +85,7 @@ jobs:
             | tee "$OUT/verify-run.txt"
           echo "=== committed $OLD_VERSION library ==="
           ./tflite_c_check "$PWD/$OLD_LIB" "$OLD_VERSION" test/assets/add.tflite
-          grep -a -o "2\.21\.0" "$OUT/libtensorflowlite_c-linux.so" | sort | uniq -c
+          grep -a -o -F "$TF_VERSION_NUMBER" "$OUT/libtensorflowlite_c-linux.so" | sort | uniq -c
           if grep -a -q "2\.19\.0" "$OUT/libtensorflowlite_c-linux.so"; then
             echo "::warning::the string 2.19.0 appears in the new library"
           fi

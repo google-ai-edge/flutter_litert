@@ -8,7 +8,11 @@
 # ios-arm64_x86_64-simulator) and every architecture in it, checks that:
 #   - the new xcframework has the same slice and the same architectures;
 #   - each architecture has the same platform and minimum OS (the SDK version
-#     is printed but may differ: it follows the runner's Xcode);
+#     is printed but may differ: it follows the runner's Xcode). With
+#     EXPECTED_MIN_OS set in the environment (e.g. 15.0), a new minimum OS
+#     equal to it is accepted with a NOTE, as long as the platform is the
+#     slice's own (2 = iOS device, 7 = iOS simulator); TF v2.22.0 raised
+#     TFL_MINIMUM_OS_VERSION from 12.0 to 15.0;
 #   - if the reference binary embeds a TF version string (2.x.y-...), the new
 #     binary embeds one that starts with <expected-version>.
 # Fails (exit 1) on any of those. Also prints, without failing:
@@ -76,8 +80,14 @@ for slice_dir in "$ref"/*/; do
     echo "build version ref: $(echo "$rv" | tr '\n' ';') sdk $(sdks "$ref_bin" "$arch")"
     echo "build version new: $(echo "$nv" | tr '\n' ';') sdk $(sdks "$new_bin" "$arch" 2>/dev/null || true)"
     if [ "$rv" != "$nv" ]; then
-      echo "FAIL: platform or minimum OS differs"
-      fail=1
+      case "$slice" in *simulator*) plat=7 ;; *) plat=2 ;; esac
+      if [ -n "${EXPECTED_MIN_OS:-}" ] && \
+         [ "$nv" = "platform=$plat minos=$EXPECTED_MIN_OS" ]; then
+        echo "NOTE: minimum OS raised to $EXPECTED_MIN_OS (EXPECTED_MIN_OS)"
+      else
+        echo "FAIL: platform or minimum OS differs"
+        fail=1
+      fi
     fi
     nm -arch "$arch" -gU "$ref_bin" 2>/dev/null | awk 'NF>=3 {print $3}' | sort -u > "$work/ref.syms"
     nm -arch "$arch" -gU "$new_bin" 2>/dev/null | awk 'NF>=3 {print $3}' | sort -u > "$work/new.syms" || true

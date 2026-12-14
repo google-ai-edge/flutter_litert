@@ -25,10 +25,12 @@ name: Build TFLite C and Metal xcframeworks (iOS)
 # Every output is compared with the published binary it replaces (archs,
 # platform and minimum OS, embedded TF version, exported symbol diff, headers),
 # and the podspec's nmedit hide list is checked against the new TensorFlowLiteC.
-# The references are the frameworks flutter_litert ships today (release
-# tflite-ios-v2.21.0-xnn1, the 2.21.0 build with the pthreadpool patch); that
-# build was checked against tflite-ios-v2.21.0, which was checked against the
-# 2.20.0 releases above.
+# The references are the frameworks flutter_litert 4.1.1 and 4.1.2 ship
+# (release tflite-ios-v2.21.0-xnn1, the 2.21.0 build with the pthreadpool
+# patch); that build was checked against tflite-ios-v2.21.0, which was checked
+# against the 2.20.0 releases above. Built from TF v2.22.0 the embedded
+# version string is 2.22.0 (EXPECTED_TF_VERSION) and the exported symbols
+# differ by what 2.22.0 adds; the slices, platforms and minimum OS must not.
 # Outputs are Actions artifacts with .sha256 files. No release is created.
 
 on:
@@ -55,8 +57,11 @@ permissions:
   actions: read
 
 env:
-  TF_VERSION: v2.21.0
-  EXPECTED_TF_VERSION: 2.21.0
+  TF_VERSION: v2.22.0
+  EXPECTED_TF_VERSION: 2.22.0
+  # TF v2.22.0 raised TFL_MINIMUM_OS_VERSION (tensorflow/lite/ios/ios.bzl)
+  # from 12.0 to 15.0, the plugin's own iOS floor; the compare accepts it.
+  EXPECTED_MIN_OS: '15.0'
   BAZEL_VERSION: 7.7.0
   REF_PODS_ZIP_URL: https://github.com/google-ai-edge/flutter_litert/releases/download/tflite-ios-v2.21.0-xnn1/ios-frameworks.zip
   REF_SPM_BASE_URL: https://github.com/google-ai-edge/flutter_litert/releases/download/tflite-ios-v2.21.0-xnn1
@@ -147,6 +152,16 @@ jobs:
       - name: Patch apple_support so Objective-C compiles get the Xcode env
         run: sh scripts/patch_tf_apple_support.sh ~/tf-src
 
+      # TF v2.22.0 (rules_python 2.2.0, bootstrap_impl=script): rules_apple's
+      # tools must use rules_python's py_binary. See the script.
+      - name: Patch rules_apple so its Python tools use rules_python
+        run: sh scripts/patch_tf_rules_apple.sh ~/tf-src
+
+      # TF v2.22.0's ios.bzl loads apple_static_xcframework from a
+      # Google-internal label, so //tensorflow/lite/ios does not load.
+      - name: Point ios.bzl at rules_apple's apple_static_xcframework
+        run: sh scripts/patch_tf_ios_bzl.sh ~/tf-src
+
       - name: Patch pthreadpool to spin longer on Apple (XNNPACK speed, 4.1.1)
         run: sh scripts/patch_tf_pthreadpool.sh ~/tf-src
 
@@ -179,13 +194,23 @@ jobs:
           # --config=ios --cpu=<cpu>, as the 2.20.0 iOS workflows did. TF 2.21's
           # --config=ios_<cpu> also sets --platforms=@build_bazel_apple_support//...,
           # and with it Objective-C compiles fail with "DEVELOPER_DIR not set".
+          # ML_WHEEL_TYPE=release: without it TF v2.22.0's bazel build stamps
+          # TfLiteVersion() with a "-dev0+selfbuilt" suffix ("2.22.0-dev0+selfbuilt");
+          # with it the suffix is empty, as in the CMake x86_64 macOS slice.
           USE_BAZEL_VERSION=$BAZEL_VERSION bazelisk build -c opt \
             --config=ios \
             --cpu=${MATRIX_CONFIG} \
+            --repo_env=ML_WHEEL_TYPE=release \
             --local_ram_resources=HOST_RAM*0.7 \
             --jobs=4 \
             //tensorflow/lite/ios:TensorFlowLiteC_framework \
             //tensorflow/lite/ios:TensorFlowLiteCMetal_framework
+
+      # Proof in the log: the pthreadpool bazel compiled carries
+      # pthreadpool_apple_spin.patch (the step fails if not), and whether the
+      # resolved rules_cc still needs the apple_support patch.
+      - name: Show the pthreadpool and rules_cc the build used
+        run: sh scripts/show_tf_apple_deps.sh ~/tf-src --require-pthreadpool-patch
 
       - name: Collect and inspect
         env:
@@ -328,7 +353,7 @@ jobs:
           {
             echo '### Comparison with the published tflite-ios-v2.21.0-xnn1 frameworks'
             echo '```'
-            grep -h -E '^(#####|=== slice|archs|size|--- .*\[|build version|global symbols|added|removed|version strings|Headers|Modules|bundle|RESULT|FAIL)' ~/out/verify/compare-*.txt
+            grep -h -E '^(#####|=== slice|archs|size|--- .*\[|build version|global symbols|added|removed|version strings|Headers|Modules|bundle|RESULT|FAIL|NOTE)' ~/out/verify/compare-*.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit $status

@@ -13,7 +13,8 @@ name: Build TFLite C dylib for macOS (bazel arm64 + CMake x86_64)
 # shipped Intel slice has always been a CMake build, so this keeps Intel Macs
 # on the same build system as before.
 #
-# Two CMake traps in TF 2.21.0 (both silently produce a wrong library):
+# Two CMake traps in TF 2.21.0 and 2.22.0 (both silently produce a wrong
+# library):
 #   1. Without -DTENSORFLOW_SOURCE_DIR, tensorflow/lite/CMakeLists.txt
 #      FetchContent-clones TensorFlow v2.19.0 and builds THAT. The configure
 #      step passes the checkout and fails if the clone message appears.
@@ -32,7 +33,7 @@ on:
     inputs:
       tf_ref:
         description: TensorFlow git ref to build
-        default: v2.21.0
+        default: v2.22.0
         required: true
       arm64_runner:
         description: Runner for the bazel arm64 slice and packaging
@@ -48,7 +49,7 @@ permissions:
 
 env:
   BAZEL_VERSION: 7.7.0
-  TF_REF: ${{ inputs.tf_ref || 'v2.21.0' }}
+  TF_REF: ${{ inputs.tf_ref || 'v2.22.0' }}
   # Same floors as the 2.20.0 and 2.21.0 dylibs: arm64 minos 14.5,
   # x86_64 LC_VERSION_MIN_MACOSX 10.11.
   ARM64_MIN_MACOS: '14.5'
@@ -105,8 +106,12 @@ jobs:
       - name: Build arm64 slice
         working-directory: tf-src
         run: |
+          # ML_WHEEL_TYPE=release: without it TF v2.22.0's bazel build stamps
+          # TfLiteVersion() with a "-dev0+selfbuilt" suffix ("2.22.0-dev0+selfbuilt");
+          # with it the suffix is empty, as in the CMake x86_64 macOS slice.
           USE_BAZEL_VERSION=$BAZEL_VERSION bazelisk build -c opt \
             --cpu=darwin_arm64 \
+            --repo_env=ML_WHEEL_TYPE=release \
             --macos_minimum_os=$ARM64_MIN_MACOS \
             --define=tflite_with_xnnpack=true \
             //tensorflow/lite/c:tensorflowlite_c
@@ -114,10 +119,18 @@ jobs:
             ../libtensorflowlite_c-arm64.dylib
           chmod u+w ../libtensorflowlite_c-arm64.dylib
 
+      # Proof in the log: the pthreadpool bazel compiled carries
+      # pthreadpool_apple_spin.patch (the step fails if not).
+      - name: Show the pthreadpool the build used
+        run: sh scripts/show_tf_apple_deps.sh tf-src --require-pthreadpool-patch
+
       - name: Smoke test arm64 slice
         run: |
           clang -arch arm64 -O1 -o smoke scripts/tflite_c_smoke.c
-          ./smoke "$PWD/libtensorflowlite_c-arm64.dylib" test/assets/add.tflite "${TF_REF#v}"
+          ./smoke "$PWD/libtensorflowlite_c-arm64.dylib" test/assets/add.tflite "${TF_REF#v}" > smoke.out
+          cat smoke.out
+          # Exact version, no "-dev0+selfbuilt" suffix (see the build step).
+          grep -qx "TfLiteVersion: ${TF_REF#v}" smoke.out
 
       - name: Record build info
         run: |
@@ -214,6 +227,18 @@ jobs:
             --target tensorflowlite_c
           ls -l build/libtensorflowlite_c.dylib
           cp build/libtensorflowlite_c.dylib libtensorflowlite_c-x86_64.dylib
+
+      # Proof in the log: the pthreadpool CMake compiled carries
+      # pthreadpool_apple_spin.patch.
+      - name: Check the pthreadpool patch in the CMake build
+        run: |
+          set -e
+          src=$(find build -path '*pthreadpool-source/src/pthreads.c' | head -1)
+          echo "pthreadpool source: ${src:-not found}"
+          test -n "$src"
+          grep -q "Take the mutex only to sleep" "$src"
+          grep -n -A11 "defined(__APPLE__)" "$(dirname "$src")/threadpool-common.h" | grep "#define"
+          echo "pthreadpool_apple_spin.patch is applied"
 
       - name: Smoke test x86_64 slice
         run: |

@@ -190,6 +190,13 @@ jobs:
         working-directory: example
         run: flutter test integration_test/interpreter_coexistence_test.dart -d macos --timeout 600s
 
+      # InterpreterOptions.errorReporter goes through the prebuilt helper
+      # library (Resources/libtflite_custom_ops.dylib) the app bundles, so
+      # only a built app can run it.
+      - name: Run Interpreter error reporter tests (macOS desktop)
+        working-directory: example
+        run: flutter test integration_test/interpreter_error_reporter_test.dart -d macos --timeout 600s
+
       # The classic delegates, on the only runner in this workflow with a real
       # accelerator. All three suites assert hasActiveDelegate, so a delegate
       # that stops applying and silently retries on CPU fails here instead of
@@ -305,6 +312,13 @@ jobs:
         working-directory: example
         run: xvfb-run -a flutter test integration_test/interpreter_coexistence_test.dart -d linux --timeout 600s
 
+      # InterpreterOptions.errorReporter goes through the native helper
+      # library (tflite_custom_ops) the app bundles, so only a built app can
+      # run it.
+      - name: Run Interpreter error reporter tests (Linux desktop)
+        working-directory: example
+        run: xvfb-run -a flutter test integration_test/interpreter_error_reporter_test.dart -d linux --timeout 600s
+
       # The tools the Test Lab model matrix runs with (the model manifest and
       # the shard report merger). They are pure Dart, but flutter test first
       # builds the example's native dependencies for the test runner, about
@@ -330,13 +344,27 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      # Windows has no committed classic TFLite library for host tests, so
-      # only the CompiledModel suite runs here, loading the bundled
-      # windows/libLiteRt.dll via the loader's package-path fallback. This
-      # job also guards the LiteRtLayout ABI on an MSVC build (68/72-byte
-      # struct sizes since LiteRT 2.3.0).
+      # Loads the bundled windows/libLiteRt.dll via the loader's package-path
+      # fallback. This job also guards the LiteRtLayout ABI on an MSVC build
+      # (68/72-byte struct sizes since LiteRT 2.3.0).
       - name: Run CompiledModel smoke tests
         run: flutter test test/compiled_model_smoke_test.dart
+
+      # Interpreter C API tests against the committed
+      # windows/libtensorflowlite_c-win.dll, which host tests load via the
+      # same package-path fallback. They include the functions the MSVC build
+      # exports only because build-tflite-c-windows.yml adds the export
+      # markers TensorFlow leaves out (TfLiteSignatureRunnerCancel,
+      # TfLiteTensorGetDimsSignature).
+      - name: Run Interpreter C API tests
+        run: >
+          flutter test
+          test/native/interpreter_cancellation_test.dart
+          test/native/interpreter_api_parity_test.dart
+          test/native/interpreter_info_test.dart
+          test/native/xnnpack_weights_cache_test.dart
+          test/native/interpreter_error_reporter_test.dart
+          test/native/interpreter_custom_allocation_test.dart
 
       # The camera-frame family is pure Dart (no native library, no dart:io),
       # so unlike the rest of test/ it can run on Windows. These cover the
@@ -350,6 +378,10 @@ jobs:
           test/util/camera_frame_rpc_test.dart
           test/util/yuv_conversion_test.dart
           test/util/cover_fit_transform_test.dart
+          test/model_loading/model_core_additions_test.dart
+          test/model_loading/model_errors_test.dart
+          test/model_loading/model_loading_purity_test.dart
+          test/model_loading/model_usage_scanner_test.dart
 
       # Builds the example app and runs real CompiledModel inference inside
       # it, configuring windows/CMakeLists.txt in CI and proving the production
@@ -368,6 +400,10 @@ jobs:
       - name: Run Interpreter/CompiledModel coexistence tests (Windows desktop)
         working-directory: example
         run: flutter test integration_test/interpreter_coexistence_test.dart -d windows --timeout 600s
+
+      - name: Run Interpreter error reporter tests (Windows desktop)
+        working-directory: example
+        run: flutter test integration_test/interpreter_error_reporter_test.dart -d windows --timeout 600s
 
   # The Flex addon host on Windows, as its own job: inference, training and
   # weight persistence through libtensorflowlite_flex-win.dll inside a built
@@ -489,6 +525,9 @@ jobs:
           test/util/camera_frame_test.dart
           test/util/yuv_conversion_test.dart
           test/util/cover_fit_transform_test.dart
+          test/model_loading/model_core_additions_test.dart
+          test/model_loading/model_errors_test.dart
+          test/model_loading/model_usage_scanner_test.dart
 
       - name: Install web example dependencies
         working-directory: example_web
@@ -633,6 +672,7 @@ jobs:
           script: |
             bash ../scripts/android_flutter_test.sh integration_test/compiled_model_test.dart --timeout 600s
             bash ../scripts/android_flutter_test.sh integration_test/interpreter_coexistence_test.dart --timeout 600s
+            bash ../scripts/android_flutter_test.sh integration_test/interpreter_error_reporter_test.dart --timeout 600s
 
       # Kept when the job did not pass or a launch had to be tried again: the
       # device log shows what the emulator did while flutter test was silent.

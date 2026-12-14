@@ -34,29 +34,29 @@ jobs:
       FIREBASE_PROJECT_ID: flutter-litert
       DEVICE_MODEL: ${{ inputs.target == 'galaxy-s25-ultra-sm8750-htp-v79' && 'pa3q' || inputs.target == 'galaxy-s24-ultra-sm8650-htp-v75' && 'e3q' || 'dm1q' }}
       ANDROID_VERSION: ${{ inputs.target == 'galaxy-s24-ultra-sm8650-htp-v75' && '34' || '35' }}
-      LITERT_NEXT_VERSION: 2.3.2
-      QAIRT_VERSION: 2.50.0.260828
+      LITERT_NEXT_VERSION: 2.4.1
+      QAIRT_VERSION: 2.52.0.261104
       BUNDLETOOL_VERSION: 1.18.3
       QUALCOMM_HTP_VERSION: ${{ inputs.target == 'galaxy-s25-ultra-sm8750-htp-v79' && '79' || inputs.target == 'galaxy-s24-ultra-sm8650-htp-v75' && '75' || '73' }}
       NPU_FEATURE_ROOT: ${{ github.workspace }}/build/codex-tmp/android-npu-features
       FULL_SWEEP: ${{ inputs.full_sweep && 'true' || 'false' }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           channel: stable
           cache: true
 
       - name: Restore prepared Qualcomm feature modules
         id: npu-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.NPU_FEATURE_ROOT }}
           key: android-npu-features-litert-${{ env.LITERT_NEXT_VERSION }}-qairt-${{ env.QAIRT_VERSION }}-htp-v73-v75-v79-${{ hashFiles('example/android/qualcomm_npu_feature_modules/**') }}
@@ -65,8 +65,8 @@ jobs:
       # example/android/qualcomm_npu_feature_modules, filled with the LiteRT
       # compiler and dispatch plugins from Google Maven
       # (litert-npu-runtime-qualcomm) and the QAIRT runtime files. Qualcomm's
-      # public QAIRT archive is large (~2.6 GB), but the 21 QAIRT files across
-      # v73/v75/v79 total ~330 MB. Cache the production
+      # public QAIRT archive is large (~3.0 GB), but the 21 QAIRT files across
+      # v73/v75/v79 total ~350 MB. Cache the production
       # feature root so subsequent Test Lab runs avoid the large fetch and
       # build the same device-targeted AAB.
       # This step happens before gcloud is invoked and therefore consumes no
@@ -86,18 +86,17 @@ jobs:
           curl --fail --location --retry 3 --silent --show-error \
             "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litert/litert-npu-runtime-qualcomm/${LITERT_NEXT_VERSION}/litert-npu-runtime-qualcomm-${LITERT_NEXT_VERSION}.aar" \
             --output "$LITERT_AAR"
-          echo "6808cd32464ebade002fbe8a5f6722a5002e608c33209db462845ee83c28bc8f  $LITERT_AAR" \
+          echo "bcdb085afef54baea3624fa6effc98c0535a06aad97e969f7e87b25303e8599d  $LITERT_AAR" \
             | sha256sum --check -
 
-          # The version LiteRT v2.3.2 pins in third_party/qairt/workspace.bzl.
+          # The version LiteRT v2.4.1 pins in third_party/qairt/workspace.bzl.
           # Neither that file nor Qualcomm publishes a checksum; this is the
-          # one the first CI download printed (android-model-matrix-testlab
-          # run 42260592655).
+          # one a download of the 3036597557-byte archive gave (2026-12-10).
           QAIRT_ZIP="$RUNNER_TEMP/qairt-${QAIRT_VERSION}.zip"
           curl --fail --location --retry 3 --silent --show-error \
             "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/${QAIRT_VERSION}/v${QAIRT_VERSION}.zip" \
             --output "$QAIRT_ZIP"
-          echo "a346ea0e2c8631b46d57261a4969994cd9cc34124a8355bbc7b08b2c8bd859a5  $QAIRT_ZIP" \
+          echo "e4c88416efa47eb8ed32fe2bd36fe63df58a3f4b48a347de5cf565a8c38e0961  $QAIRT_ZIP" \
             | sha256sum --check -
           for htp_version in 73 75 79; do
             runtime_dir="$NPU_FEATURE_ROOT/qualcomm_runtime_v${htp_version}/src/main/jni/arm64-v8a"
@@ -140,7 +139,7 @@ jobs:
 
       - name: Cache prepared Qualcomm feature modules
         if: steps.npu-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.NPU_FEATURE_ROOT }}
           key: android-npu-features-litert-${{ env.LITERT_NEXT_VERSION }}-qairt-${{ env.QAIRT_VERSION }}-htp-v73-v75-v79-${{ hashFiles('example/android/qualcomm_npu_feature_modules/**') }}
@@ -278,12 +277,12 @@ jobs:
           zipinfo -l "$APK" | grep -E 'lib/arm64-v8a/(libLiteRt(CompilerPlugin|Dispatch)_Qualcomm|libQnn).*[.]so$'
 
       - name: Authenticate to Firebase Test Lab
-        uses: google-github-actions/auth@v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           credentials_json: ${{ secrets.FIREBASE_TEST_LAB_CREDENTIALS }}
 
       - name: Install Google Cloud CLI
-        uses: google-github-actions/setup-gcloud@v3
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
         with:
           project_id: ${{ env.FIREBASE_PROJECT_ID }}
 

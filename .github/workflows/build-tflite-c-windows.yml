@@ -21,10 +21,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 180
     env:
-      TF_VERSION: v2.21.0
-      TF_VERSION_NUMBER: 2.21.0
+      TF_VERSION: v2.22.0
+      TF_VERSION_NUMBER: 2.22.0
       OLD_DLL: windows/libtensorflowlite_c-win.dll
-      OLD_VERSION: 2.21.0
+      OLD_VERSION: 2.22.0
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -80,6 +80,25 @@ jobs:
               'tf-src/tensorflow/lite/CMakeLists.txt',
               '  list(APPEND TFLITE_TARGET_PUBLIC_OPTIONS "-DTFL_STATIC_LIBRARY_BUILD")',
               '  # Removed for shared DLL build: TFL_STATIC_LIBRARY_BUILD'
+          )
+
+          # 2b. TfLiteSignatureRunnerCancel is declared TFL_CAPI_EXPORT only in
+          #     c_api_experimental.h, which c_api.cc (where it is defined) does
+          #     not include, so MSVC never sees dllexport on it. Include it.
+          replace_once(
+              'tf-src/tensorflow/lite/core/c/c_api.cc',
+              '#include "tensorflow/lite/core/c/c_api_types.h"\n',
+              '#include "tensorflow/lite/core/c/c_api_types.h"\n'
+              '#include "tensorflow/lite/core/c/c_api_experimental.h"\n'
+          )
+
+          # 2c. TfLiteTensorGetDimsSignature has no TFL_CAPI_EXPORT in common.h
+          #     (no common.h function has), so the DLL does not export it.
+          replace_once(
+              'tf-src/tensorflow/lite/core/c/common.h',
+              'const TfLiteIntArray* TfLiteTensorGetDimsSignature(const TfLiteTensor* t);',
+              'TFL_CAPI_EXPORT const TfLiteIntArray* TfLiteTensorGetDimsSignature(\n'
+              '    const TfLiteTensor* t);'
           )
 
           # 3. Create a stub that references XNNPack functions, forcing the

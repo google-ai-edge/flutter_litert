@@ -1,17 +1,17 @@
 diff --git a/tflite/delegates/coreml/BUILD b/tflite/delegates/coreml/BUILD
 --- a/tflite/delegates/coreml/BUILD
 +++ b/tflite/delegates/coreml/BUILD
-@@ -15,6 +15,7 @@
- 
+@@ -16,6 +16,7 @@
+ load("@build_bazel_rules_apple//apple:ios.bzl", "ios_unit_test")
  load("@rules_cc//cc:cc_library.bzl", "cc_library")
  load("@rules_cc//cc:objc_library.bzl", "objc_library")
 +load("@build_bazel_rules_apple//apple:macos.bzl", "macos_dylib")
  load("//tflite:build_def.bzl", "CXX17_BAZEL_ONLY_COPTS")
+ load("//tflite:special_rules.bzl", "tflite_ios_lab_runner")
  
- package(
-@@ -93,3 +94,20 @@
-         "//tflite/types:half",
+@@ -118,3 +119,20 @@ ios_unit_test(
      ],
+     deps = [":coreml_delegate_test_lib"],
  )
 +
 +macos_dylib(
@@ -33,7 +33,7 @@ diff --git a/tflite/delegates/coreml/BUILD b/tflite/delegates/coreml/BUILD
 diff --git a/tflite/delegates/coreml/builders/pooling_layer_builder.cc b/tflite/delegates/coreml/builders/pooling_layer_builder.cc
 --- a/tflite/delegates/coreml/builders/pooling_layer_builder.cc
 +++ b/tflite/delegates/coreml/builders/pooling_layer_builder.cc
-@@ -59,6 +59,11 @@
+@@ -59,6 +59,11 @@ CoreML::Specification::NeuralNetworkLayer* PoolingLayerBuilder::Build() {
      pooling_params->set_type(
          CoreML::Specification::PoolingLayerParams::AVERAGE);
      pooling_params->set_globalpooling(true);
@@ -48,18 +48,18 @@ diff --git a/tflite/delegates/coreml/builders/pooling_layer_builder.cc b/tflite/
 diff --git a/tflite/delegates/coreml/coreml_delegate.mm b/tflite/delegates/coreml/coreml_delegate.mm
 --- a/tflite/delegates/coreml/coreml_delegate.mm
 +++ b/tflite/delegates/coreml/coreml_delegate.mm
-@@ -28,6 +28,10 @@
- #include "tflite/delegates/utils.h"
+@@ -29,6 +29,10 @@
  #include "tflite/kernels/kernel_util.h"
  #include "tflite/minimal_logging.h"
-+
+ 
 +namespace {
 +thread_local int g_flutter_litert_last_delegated_node_count = 0;
 +}  // namespace
- 
++
  namespace tflite {
  namespace {
-@@ -264,6 +268,7 @@
+ constexpr int kMinNodesPerCoreMlDelegate = 2;
+@@ -274,6 +278,7 @@ TfLiteStatus DelegatePrepare(TfLiteContext* context, TfLiteDelegate* delegate) {
                    "with %d partitions.\n",
                    delegated_nodes.size(), partition_helper.num_total_nodes(),
                    partition_helper.num_partitions());
@@ -67,7 +67,7 @@ diff --git a/tflite/delegates/coreml/coreml_delegate.mm b/tflite/delegates/corem
    return context->ReplaceNodeSubsetsWithDelegateKernels(
        context, GetCoreMlKernelRegistration(), BuildTfLiteArray(delegated_nodes).get(), delegate);
  }
-@@ -335,6 +340,7 @@
+@@ -338,6 +343,7 @@ bool IsNeuralEngineAvailable() {
  }  // namespace
  
  TfLiteDelegate* TfLiteCoreMlDelegateCreate(const TfLiteCoreMlDelegateOptions* options) {
@@ -75,10 +75,10 @@ diff --git a/tflite/delegates/coreml/coreml_delegate.mm b/tflite/delegates/corem
    if (@available(iOS 12.0, macOS 10.13, *)) {
      if (options->enabled_devices == TfLiteCoreMlDelegateDevicesWithNeuralEngine &&
          !IsNeuralEngineAvailable()) {
-@@ -352,3 +358,8 @@
+@@ -358,3 +364,8 @@ void TfLiteCoreMlDelegateDelete(TfLiteDelegate* delegate) {
+   if (delegate == nullptr) return;
+   delete static_cast<tflite::CoreMlDelegate*>(delegate->data_);
  }
- 
- void TfLiteCoreMlDelegateDelete(TfLiteDelegate* delegate) { delete delegate; }
 +
 +extern "C" __attribute__((visibility("default"))) int
 +FlutterTfLiteCoreMlNpuGetLastDelegatedNodeCount(void) {
@@ -95,7 +95,7 @@ diff --git a/tflite/delegates/coreml/coreml_executor.mm b/tflite/delegates/corem
  
  #include <fstream>
  #include <iostream>
-@@ -223,7 +224,19 @@
+@@ -223,7 +224,19 @@ - (bool)build:(NSURL*)modelUrl {
  
    if (@available(iOS 12.0, *)) {
      MLModelConfiguration* config = [[MLModelConfiguration alloc] init];
