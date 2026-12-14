@@ -1,5 +1,6 @@
 export 'web/accelerator_policy.dart';
 export 'web/web_detector_utils.dart';
+export 'web/custom_allocation.dart';
 export 'web/delegate.dart';
 export 'web/interpreter.dart';
 export 'web/litertjs_interpreter.dart';

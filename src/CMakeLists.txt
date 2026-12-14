@@ -6,6 +6,7 @@ set(CMAKE_C_STANDARD 11)
 # Source files for custom ops
 set(CUSTOM_OPS_SOURCES
     custom_ops/transpose_conv_bias.c
+    custom_ops/error_reporter.c
 )
 
 # Create shared library for custom ops

@@ -6,6 +6,7 @@ set(CMAKE_C_STANDARD 11)
 # Source files
 set(SOURCES
     transpose_conv_bias.c
+    error_reporter.c
 )
 
 # Create shared library

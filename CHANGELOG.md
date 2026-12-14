@@ -1,12 +1,99 @@
-## Unreleased
+## 4.4.0
+
+Moves every native platform to LiteRT 2.4.1 and TensorFlow Lite 2.22.0, and
+adds the `Interpreter` and `CompiledModel` APIs those runtimes offer.
+
+Adds `gpuStorageType` and `gpuBackend` to `CompiledModelConfig` for working
+around Android GPU driver bugs, isolates Android OpenGL from OpenCL's shared
+LiteRT environment, and fixes `camera_web` `'rgba8888'` frame byte-order
+detection on macOS browsers. Also adds a pure-Dart library of model manifest,
+usage scanner, error and progress types for packages that ship their models
+separately from their code.
+
+### Runtime updates
+
+* Linux and Windows `CompiledModel`: LiteRT 2.3.0 to 2.4.1. `libLiteRt.so`,
+  `libLiteRt.dll` and the WebGPU accelerators are the unmodified files from
+  the official `ai-edge-litert` 2.4.1 wheels; the accelerators are downloaded
+  from release `litert-desktop-gpu-v2.4.1`. The LiteRT C API changes between
+  2.3 and 2.4.1 are additions only, so the plugin's bindings do not change. A
+  `CompiledModel` error now names the new status 11,
+  `kLiteRtStatusErrorFailedPrecondition`. The download that
+  `FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME=OFF` skips is now 17.4 MB on Linux
+  and 46 MB on Windows.
+* Linux and Windows `Interpreter`: TensorFlow Lite 2.21.0 to 2.22.0, built
+  from the TensorFlow v2.22.0 tag with the same flags as 2.21.0 (the Windows
+  library still uses the static C runtime and imports only `KERNEL32.dll`).
+  `Interpreter.version` now reports `2.22.0` on these platforms. 2.22.0 adds
+  unsigned int4 in `DEQUANTIZE`, fp16 and bf16 in `UNPACK`, fp16 in
+  `TRANSPOSE` and `DYNAMIC_UPDATE_SLICE`, up to 8D `TRANSPOSE`, and the
+  FLOAT8_E4M3FN and FLOAT8_E5M2 types. The C API is unchanged.
+  * The Windows DLL now also exports `TfLiteSignatureRunnerCancel` and
+    `TfLiteTensorGetDimsSignature`, as the Linux library already did, so
+    `SignatureRunner.cancel()` and `Tensor.shapeSignature` work on Windows.
+    The build adds the export markers the TensorFlow sources leave out: the
+    first is declared `TFL_CAPI_EXPORT` only in `c_api_experimental.h`, which
+    `c_api.cc` does not include, and `common.h` declares the second without
+    it. No export was removed.
+* Android `Interpreter` and `CompiledModel`: LiteRT 2.3.2 to 2.4.1, from the
+  `litert` and `litert-gpu` 2.4.1 AARs on Google Maven (2.4.2, also on Maven,
+  has no release notes yet). The libraries, ABIs and exported functions the
+  plugin uses are unchanged. `android/licenses/litert-2.4.1/` holds the
+  AARs' `LICENSE` and updated `THIRD_PARTY_NOTICE.txt`. LiteRT 2.4.0
+  versioned the C ABIs of the vendor dispatch and compiler plugins, so a
+  Qualcomm NPU runtime must now be built from `litert-npu-runtime-qualcomm`
+  2.4.1 and QAIRT 2.52.0.261104, the version LiteRT 2.4.1 pins; one prepared
+  for 2.3.2 must be rebuilt. `play-services-litert` stays at 17.0.0.
+* iOS and macOS `CompiledModel`: LiteRT 2.3.2 to 2.4.1.
+  * iOS: the runtime and Metal accelerator are Google's published 2.4.1
+    builds (`storage.googleapis.com/litert/binaries/2.4.1/`), wrapped into
+    xcframeworks and pinned by sha256. CocoaPods and Swift Package Manager
+    download them from the `litert-ios-v2.4.1` release.
+  * macOS: `libLiteRt.dylib` and `libLiteRtMetalAccelerator.dylib` come
+    unmodified from the `ai-edge-litert` 2.4.1 wheel.
+  * The Core ML NPU accelerator on both platforms finds LiteRT 2.4's CPU
+    fallback under its new name (`LiteRtStaticLinkedAcceleratorXnnpackDef`),
+    and the macOS Core ML delegate is rebuilt from the LiteRT v2.4.1 source.
+* iOS and macOS `Interpreter`: TensorFlow Lite 2.21.0 to 2.22.0, built from
+  the TensorFlow v2.22.0 tag the same way as 2.21.0, with
+  `patches/pthreadpool_apple_spin.patch` (the 4.1.1 XNNPACK speed fix: the
+  pthreadpool TensorFlow 2.22.0 pins still has no GCD backend on Apple).
+  `Interpreter.version` now reports `2.22.0` on these platforms.
+  * iOS: `TensorFlowLiteC`, `TensorFlowLiteCMetal` and
+    `TensorFlowLiteCCoreML` (with the Core ML NPU entry points) come from
+    one build and one release, `tflite-ios-v2.22.0-xnn1`, for both
+    CocoaPods and SwiftPM; SwiftPM's Core ML framework no longer comes from
+    `coreml-ios-v1.2.0`. TensorFlow 2.22.0 raised the frameworks' minimum
+    iOS from 12.0 to 15.0, which is already the plugin's minimum.
+  * macOS: `libtensorflowlite_c-mac.dylib` (arm64 and x86_64, same minimum
+    macOS as before), `libtensorflowlite_gpu-mac.dylib` and
+    `libtensorflowlite_coreml-mac.dylib` are rebuilt from v2.22.0.
+  * The C API adds `TfLiteTensorDataFreeWithAllocator`,
+    `TfLiteTensorReallocWithAllocator` and
+    `TfLiteTensorResizeMaybeCopyWithAllocator` and removes nothing, so the
+    plugin's bindings do not change.
+  * `patches/litert_coreml_npu_ios.patch` is regenerated with full context
+    for v2.22.0: applied with zero context, its hunks landed in the wrong
+    methods and still applied cleanly.
+* The web runtimes are unchanged.
+* macOS: the prebuilt helper library `libtflite_custom_ops.dylib` (arm64 and
+  x86_64) is rebuilt from `src/`. It now contains the error reporter and the
+  `Convolution2DTransposeBias` checks from #41, which the previous build
+  predated, and no longer links `libtensorflowlite_c-mac.dylib`, whose
+  symbols it never used.
+* `flutter_litert_flex` 2.1.0 (Flex built from TensorFlow 2.21.0) works
+  unchanged with the 2.22.0 libraries: its tests pass on Linux, Windows,
+  macOS and the iOS simulator (inference, training, signatures, several
+  delegates), so it needs no new release.
 
 ### CompiledModel
 
-* **GPU storage type and backend.** `CompiledModelConfig` takes a
-  `gpuStorageType` (`GpuStorageType.auto` or `buffer`) and a `gpuBackend`
-  (`GpuBackend.auto`, `openCl` or `openGl`), sent to LiteRT's GPU
-  accelerator as `buffer_storage_type = 1` and `backend = 1` or `3`. They
-  work around GPU driver bugs. Measured on two Android 14 phones with
+* **GPU storage type and backend**
+  ([#47](https://github.com/google-ai-edge/flutter_litert/pull/47)).
+  `CompiledModelConfig` takes a `gpuStorageType` (`GpuStorageType.auto` or
+  `buffer`) and a `gpuBackend` (`GpuBackend.auto`, `openCl` or `openGl`), sent
+  to LiteRT's GPU accelerator as `buffer_storage_type = 1` and `backend = 1` or
+  `3`. They work around GPU driver bugs. Measured on two Android 14 phones with
   LiteRT 2.3.2 (a 3x3 stride-1 `CONV_2D` and YOLO26n, fp32): on a Galaxy
   S24 (Adreno 750) the default computes wrong and `buffer` and `openGl`
   right ([ml-drift#36](https://github.com/google-ai-edge/ml-drift/issues/36));
@@ -14,6 +101,7 @@
   `buffer` wrong. Neither is a safe global default: choose per device and
   verify there. LiteRT marks OpenGL `// Experimental, do not use.` See
   [GPU storage type and backend](README.md#gpu-storage-type-and-backend).
+  Thanks to DenisovAV for the contribution.
   * Both default to `auto`, which sends nothing, so existing configs send
     the same GPU options as before.
   * Of the accelerators this plugin bundles, only Android's reads
@@ -21,9 +109,205 @@
     throws `UnsupportedError` on iOS, macOS, Windows, Linux and the web,
     before compilation starts, so a CPU fallback cannot hide it. On the web
     a `gpuStorageType` other than `auto` throws the same way.
-  * Use a different `GpuCompilationCache` key when either setting changes.
+  * On Android, `GpuBackend.openGl` uses its own per-isolate shared LiteRT
+    environment so mixing `openGl` with `auto`/`openCl` models in the same
+    isolate avoids LiteRT's shared `DelegateEnvironment` type confusion
+    between `delegate_opencl.cc` and `delegate_opengl.cc`.
+  * LiteRT's `ComputeOptionsFingerprint()` hashes both `buffer_storage_type`
+    and the GPU backend name (verified in LiteRT 2.3.2, 2.4.1 and head source),
+    though on-device cache reuse across those switches has not been measured
+    yet; use a distinct `GpuCompilationCache` key if you want isolated cache
+    files until verified on device.
   * Like `gpuCache`, both are used only by the GPU attempt, and
     `copyWith(policy: ...)` keeps them.
+* **Every element type for input and output.** `runTyped` and
+  `runTypedAsync` take and return one typed list per tensor, mirroring
+  LiteRT's C++ `TensorBuffer::Write<T>` / `Read<T>` and Kotlin
+  `TensorBuffer.writeInt` / `readInt` and friends: `Int8List`, `Uint8List`
+  (uint8 and bool), `Int16List`, `Uint16List` (uint16, and the raw bits of
+  float16 and bfloat16), `Int32List`, `Uint32List`, `Int64List`,
+  `Uint64List`, `Float32List` and `Float64List`. `inputTensorTypes`,
+  `outputTensorTypes`, `inputShapes` and `outputShapes` report each
+  tensor's element type and dimensions. String, resource and variant tensors
+  throw `UnsupportedError`; a wrong list type or length throws
+  `ArgumentError`.
+  * Behaviour change: a model with non-float32 tensors now compiles instead
+    of throwing. `run`, `runAsync`, `writeInput` and `readOutput` stay
+    float32 only and throw `UnsupportedError` on such a model, pointing to
+    `runTyped`.
+  * Web: `runTypedAsync` supports the LiteRT.js 2.6.0 `DType`s int8,
+    uint8, int16, uint16, int32, bool, float32 and float64. int64 and
+    uint64 throw `UnsupportedError` because dart2js has no `Int64List`, and
+    float16 throws it because LiteRT.js holds it as a `Float16Array`.
+    `runTyped` (sync) throws `UnsupportedError` on the web.
+* **CPU options.** `CompiledModelConfig.cpuOptions` takes a `CpuOptions`
+  (`numThreads`, `xnnPackFlags`, `xnnPackWeightCachePath`, `kernelMode`
+  (`CpuKernelMode.delegate`, `reference` or `builtin`), `enableYnnpack`
+  and `hintFullyDelegatedToSingleDelegate`), sent as LiteRT 2.4.1's
+  `cpu_options` (`LrtCpuOptions`). Unset fields keep LiteRT's defaults. On
+  the web only `numThreads` applies (LiteRT.js `cpuOptions.numThreads`);
+  the other fields throw `UnsupportedError`.
+* **More GPU options.** `CompiledModelConfig.gpuOptions` takes a
+  `GpuOptions` with the rest of LiteRT 2.4.1's `LrtGpuOptions`: constant
+  tensor sharing, infinite float capping, benchmark mode, external tensors
+  and their patterns, `priority` (`GpuPriority`), `waitType`
+  (`GpuWaitType`), the Metal argument buffer and residency set flags,
+  preferred device substring, upload and compile thread counts, weight
+  conversion, shader optimization, buffer storage tensor patterns, IR
+  model, fast tuning, op profiling and the delegate partition debug
+  settings. Unset fields keep LiteRT's defaults. The web throws
+  `UnsupportedError` for non-empty `GpuOptions` when the policy uses the
+  GPU, because LiteRT.js takes no such options.
+* **LiteRT 2.4.1 runtime information.**
+  * `lastInferenceDurationNanoseconds` (`LiteRtGetCompiledModelLastInferenceDuration`):
+    the last run's duration, or -1 before the first run.
+  * `isNonCpuFullyAccelerated` (`LiteRtCompiledModelIsNonCpuFullyAccelerated`).
+  * `delegationMetrics` (`LiteRtCompiledModelGetDelegationMetrics` and its
+    getters): total node count and, per accelerator, its name, hardware
+    type, delegated node count and partition count.
+  * `registerInputBuffer`, `registerOutputBuffer`, `unregisterInputBuffer`
+    and `unregisterOutputBuffer` (`LiteRtCompiledModelRegisterTensorBuffer`
+    / `UnregisterTensorBuffer`): only NPU accelerators act on them; others
+    ignore them.
+  * `CompiledModel.runtimeAbiVersion` (`LiteRtGetRuntimeAbiVersion`).
+  * These are looked up lazily: a runtime older than LiteRT 2.4.1 throws
+    `UnsupportedError` when they are called. On the web the duration,
+    metrics and ABI version throw `UnsupportedError`, registration is
+    checked and otherwise ignored, and `isNonCpuFullyAccelerated` is true
+    only for a fully delegated WebGPU model.
+* **LiteRT 2.4.1 status name.** `describeLiteRtStatus(11)` now reads
+  `11 (kLiteRtStatusErrorFailedPrecondition)`, the status LiteRT 2.4.1 added
+  to `litert/c/litert_common.h`, instead of an unknown code.
+
+### Interpreter
+
+* **TensorFlow Lite 2.22.0 tensor types.** `TensorType` gains `bfloat16`
+  (19), `int2` (20), `uint4` (21), `float8e4m3fn` (22) and `float8e5m2`
+  (23), mirroring `kTfLiteBFloat16`, `kTfLiteInt2`, `kTfLiteUInt4`,
+  `kTfLiteFloat8E4M3FN` and `kTfLiteFloat8E5M2` in `tflite_types.h`.
+  `Tensor.type` reported such tensors as `TensorType.noType` before. `List`
+  conversion is not offered for the new types: read and write them as bytes.
+* **Cancellation.** `InterpreterOptions.cancellable` turns on
+  `TfLiteInterpreterOptionsEnableCancellation`, the C API counterpart of
+  Java's `InterpreterApi.Options.setCancellable`. `Interpreter.cancel()`
+  calls `TfLiteInterpreterCancel` and returns whether it was accepted: false
+  unless `cancellable` was set. It only stops an invocation already running
+  in another isolate, such as one started through `IsolateInterpreter`: the
+  next invoke clears the request. `copyWithoutDelegates()` keeps
+  `cancellable`.
+  * `SignatureRunner.cancel()` likewise returns false unless `cancellable`
+    was set; its documentation now says so.
+  * On the web, `cancellable` is recorded but TFLite.js has no cancellation,
+    so `cancel()` returns false.
+* **`Interpreter.inputTensorCount` and `outputTensorCount`**, mirroring
+  `TfLiteInterpreterGetInputTensorCount` and
+  `TfLiteInterpreterGetOutputTensorCount` (Java's `getInputTensorCount()` and
+  `getOutputTensorCount()`), without building the tensor lists.
+* **`Interpreter.schemaVersion`**, mirroring `TfLiteSchemaVersion()` (Java's
+  `TensorFlowLite.schemaVersion()`): the TFLite flatbuffer schema version the
+  runtime supports, 3. It throws `UnsupportedError` on the web.
+* **TensorFlow Lite 2.22.0 headers.** The vendored `tflite_types.h`,
+  `common.h` and `xnnpack_delegate.h` and their generated bindings are now
+  those of TensorFlow 2.22.0, adding `kTfLiteMultiAxisQuantization` and the
+  XNNPACK flag `TFLITE_XNNPACK_DELEGATE_FLAG_DISABLE_DYNAMICALLY_QUANTIZED_OPS`
+  (`0x800`), which can be passed in `XNNPackDelegateOptions(flags:)`.
+* **Error reporter.** `InterpreterOptions.errorReporter` takes a
+  `void Function(String message)` and installs it with
+  `TfLiteInterpreterOptionsSetErrorReporter` ("Sets a custom error reporter
+  for interpreter execution", `c_api.h`). The runtime's printf-style message
+  is formatted natively and delivered asynchronously, in order, to the
+  isolate that set the reporter, also when the interpreter runs in another
+  isolate. Interpreters keep their reporter after the options are deleted,
+  `copyWithoutDelegates()` copies it, and setting `null` restores the
+  default reporter. Errors raised while the model loads still go to the
+  default reporter.
+  * It needs flutter_litert's native helper library, which every app
+    bundles; otherwise the setter throws `UnsupportedError`.
+  * On the web the reporter is recorded but never called: TFLite.js has no
+    error reporter hook.
+* **`Tensor.shapeSignature`**, mirroring `TfLiteTensorGetDimsSignature`
+  (Java's `Tensor.shapeSignature()`): the shape with `-1` for unknown
+  dimensions, or `shape` when the model stores no signature. It throws
+  `UnsupportedError` on runtimes that do not export it (Google Play services)
+  and on the web.
+* **`Interpreter.extensionApisVersion`**, mirroring
+  `TfLiteExtensionApisVersion()`. It throws `UnsupportedError` on runtimes
+  that lack it (Google Play services) and on the web.
+* **`Interpreter.runSignature(inputs, outputs, [signatureKey])`**, the
+  official Java `Interpreter.runSignature`: resizes and fills the named
+  inputs, invokes, and copies the named outputs. Without a key it uses the
+  default signature, as `TfLiteInterpreterGetSignatureRunner(NULL)` does:
+  the signature on the primary subgraph, or a placeholder over the model's
+  inputs and outputs when it has no signatures. Runners are kept per key
+  until `close()`. It throws `UnsupportedError` on the web, where TFLite.js
+  has no signatures.
+* **XNNPACK flags and weights cache.**
+  * `XNNPackDelegateFlags` names every `TFLITE_XNNPACK_DELEGATE_FLAG_*`
+    value of TensorFlow 2.22.0, including `disableDynamicallyQuantizedOps`
+    (`0x800`), for `XNNPackDelegateOptions(flags:)`.
+  * `XNNPackDelegate.flags` mirrors `TfLiteXNNPackDelegateGetFlags`.
+  * `XNNPackDelegate.canUseInMemoryWeightCacheProvider` and
+    `inMemoryFilePath` mirror `TfLiteXNNPackDelegateCanUseInMemoryWeightCacheProvider`
+    and `TfLiteXNNPackDelegateInMemoryFilePath`.
+  * `XNNPackWeightsCache` mirrors the `TfLiteXNNPackDelegateWeightsCache*`
+    functions (`Create`, `CreateWithSize`, `FinalizeSoft`, `FinalizeHard`,
+    `Delete`): one cache shared by several delegates through
+    `XNNPackDelegateOptions(weightsCache:)`, finalized after the first
+    interpreter is built.
+  * On the web the delegate is a no-op that echoes its flags, and the weights
+    cache and `inMemoryFilePath` throw `UnsupportedError`. The Google Play
+    services runtime has no XNNPACK C API.
+* **Custom tensor allocations.** `Interpreter.setCustomAllocationForTensor`
+  mirrors `TfLiteInterpreterSetCustomAllocationForTensor` in
+  `c_api_experimental.h` (marked experimental there): a tensor reads and
+  writes a `CustomAllocation` (the C `TfLiteCustomAllocation`) instead of the
+  interpreter's arena, for example to read an output in place.
+  * `CustomAllocation(bytes)` allocates zeroed memory aligned to 64 bytes
+    (`kDefaultTensorAlignment`); `CustomAllocation.fromPointer` wraps memory
+    the caller owns. The interpreter holds each allocation until `close()`,
+    and `free()` refuses to free one still in use.
+  * `CustomAllocationFlags.none` and `skipAlignCheck` mirror
+    `TfLiteCustomAllocationFlags`.
+  * Setting one marks the interpreter unallocated, as the C API requires
+    `TfLiteInterpreterAllocateTensors` afterwards; a buffer smaller than its
+    tensor makes `allocateTensors()` throw.
+  * `Interpreter.getInputTensorIndex` and `getOutputTensorIndex` mirror
+    `TfLiteInterpreterGetInputTensorIndex` and
+    `TfLiteInterpreterGetOutputTensorIndex`, with a range check the C
+    functions lack.
+  * All of these throw `UnsupportedError` on the web.
+
+### Camera utilities
+
+* **`camera_web` `'rgba8888'` byte order.** `prepareCameraFrameFromImage` now
+  recognizes `format.raw == 'rgba8888'` (emitted by `camera_web` 0.3.6+) as
+  RGBA rather than falling back to the host platform default, which previously
+  selected BGRA on macOS browsers and swapped red and blue channels.
+
+### Model loading
+
+* **`package:flutter_litert/model_loading_manifest.dart`**, a new pure-Dart
+  library for packages built on flutter_litert whose models are too large to
+  publish with their code. It imports neither Flutter nor `dart:io`, adds no
+  dependency, and is not exported by
+  `package:flutter_litert/flutter_litert.dart`. See
+  [Model loading types for packages](README.md#model-loading-types-for-packages).
+  * `ModelManifest`, `ModelFile`, `ModelHost`, `ModelSource`, `ModelUsage` and
+    `ModelOption` describe a package's files, their hosts and which API uses
+    need which file.
+  * `scanModelUsage` finds the files an app needs by scanning its Dart source
+    for those uses.
+  * `ModelException`, `ModelErrorReason`, `ModelAttempt` and
+    `ModelDownloadProgress` are the error and progress types a loader
+    reports, so an app can catch one exception type for every package.
+  * These are the parts that need no dependency of the model loading core
+    that detection packages built on flutter_litert each carry a copy of
+    ("core v3"), with the same class names and signatures. Loading,
+    downloading and caching stay in each package. Two additions:
+    `ModelOption.enabledValues`, which makes an option depend on an enum
+    value of another option (before, only on a bool), and
+    `modelLoadingCoreVersion` with `isModelLoadingCoreCompatible`, which let
+    generated code check the version it runs on.
 
 ## 4.3.0
 

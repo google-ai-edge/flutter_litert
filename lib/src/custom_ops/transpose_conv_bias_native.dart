@@ -15,11 +15,10 @@
  */
 
 import 'dart:ffi';
-import 'dart:io';
 import 'package:ffi/ffi.dart';
 import '../bindings/bindings.dart';
 import '../bindings/tensorflow_lite_bindings_generated.dart';
-import '../delegates/delegate_library_loader.dart';
+import 'custom_ops_library.dart';
 
 /// Loads and provides access to the Convolution2DTransposeBias custom op.
 ///
@@ -47,7 +46,7 @@ class TransposeConvBiasOp {
     if (_customOpsLib != null) return;
 
     final attempted = <String>[];
-    _customOpsLib = _loadCustomOpsLibrary(attempted);
+    _customOpsLib = loadCustomOpsLibrary(attempted);
     if (_customOpsLib == null) {
       throw UnsupportedError(
         'Failed to load custom ops library.\n'
@@ -88,71 +87,5 @@ class TransposeConvBiasOp {
     );
 
     _isRegistered = true;
-  }
-
-  /// Attempts to load the custom ops library from various locations.
-  /// Populates [outAttemptedPaths] (if provided) with tried paths for desktop
-  /// platforms; callers can include them in error messages.
-  static DynamicLibrary? _loadCustomOpsLibrary([
-    List<String>? outAttemptedPaths,
-  ]) {
-    // iOS: Custom ops are statically linked into the app via CocoaPods.
-    if (Platform.isIOS) {
-      try {
-        return DynamicLibrary.process();
-      } catch (_) {
-        try {
-          return DynamicLibrary.executable();
-        } catch (_) {
-          return null;
-        }
-      }
-    }
-
-    // Android: Custom ops are built as a separate .so via CMake.
-    if (Platform.isAndroid) {
-      try {
-        return DynamicLibrary.open('libtflite_custom_ops.so');
-      } catch (_) {
-        return null;
-      }
-    }
-
-    String libName;
-    if (Platform.isMacOS) {
-      libName = 'libtflite_custom_ops.dylib';
-    } else if (Platform.isLinux) {
-      libName = 'libtflite_custom_ops.so';
-    } else if (Platform.isWindows) {
-      libName = 'tflite_custom_ops.dll';
-    } else {
-      return null;
-    }
-
-    // Build the full ordered search path list for this desktop platform.
-    final List<String> paths;
-    if (Platform.isMacOS) {
-      final appBundle = Directory(Platform.resolvedExecutable).parent.parent;
-      paths = [
-        ...delegateBundlePaths(libName),
-        '${appBundle.path}/Frameworks/$libName',
-        '${Directory.current.path}/macos/$libName',
-      ];
-    } else if (Platform.isLinux) {
-      paths = [
-        '${Directory(Platform.resolvedExecutable).parent.path}/lib/$libName',
-      ];
-    } else {
-      paths = [
-        '${Directory(Platform.resolvedExecutable).parent.path}/$libName',
-      ];
-    }
-
-    final attempted = outAttemptedPaths ?? <String>[];
-    return probeLibraryPaths(
-      envVar: 'TFLITE_CUSTOM_OPS_PATH',
-      paths: paths,
-      attemptedPaths: attempted,
-    );
   }
 }

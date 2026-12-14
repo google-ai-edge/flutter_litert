@@ -33,6 +33,17 @@ import 'tflite_status.dart';
 export '../bindings/tensorflow_lite_bindings_generated.dart' show TfLiteType;
 export '../tensor_type.dart';
 
+typedef _GetDimsSignatureNative =
+    Pointer<TfLiteIntArray> Function(Pointer<TfLiteTensor>);
+
+/// `TfLiteTensorGetDimsSignature`, or null when the runtime lacks it. It is
+/// declared in `common.h`, which the generated bindings do not cover.
+final Pointer<TfLiteIntArray> Function(Pointer<TfLiteTensor>)?
+_getDimsSignature =
+    lookupOptionalTfLiteSymbol<NativeFunction<_GetDimsSignatureNative>>(
+      'TfLiteTensorGetDimsSignature',
+    )?.asFunction(isLeaf: true);
+
 /// LiteRT tensor.
 class Tensor {
   final Pointer<TfLiteTensor> _tensor;
@@ -55,6 +66,38 @@ class Tensor {
     tfliteBinding.TfLiteTensorNumDims(_tensor),
     (i) => tfliteBinding.TfLiteTensorDim(_tensor, i),
   );
+
+  /// The original shape of the tensor, before any resizing, with -1 for every
+  /// dimension whose size is unknown in the model.
+  ///
+  /// Mirrors `TfLiteTensorGetDimsSignature` in the TensorFlow Lite C API
+  /// (`common.h`, TF v2.22.0): "Returns the shape of the tensor, with -1 for
+  /// any unknown dimension sizes. If any dimension is unknown, this is the
+  /// same as `t->dims_signature`. If all dimensions are known, this is the
+  /// same as `t->dims`." The Java equivalent is `Tensor.shapeSignature()`,
+  /// "the sizes of each dimension - before any resizing was performed".
+  ///
+  /// So for a model with a dynamic batch, [shape] reports the current size
+  /// (for example `[4, 224, 224, 3]` after a resize) while [shapeSignature]
+  /// keeps `[-1, 224, 224, 3]`. When every dimension is known, it equals
+  /// [shape].
+  ///
+  /// Throws an [UnsupportedError] when the loaded runtime does not export
+  /// `TfLiteTensorGetDimsSignature`, as with the Google Play services runtime.
+  List<int> get shapeSignature {
+    final getDimsSignature = _getDimsSignature;
+    if (getDimsSignature == null) {
+      throw tfliteSymbolUnsupported(
+        'TfLiteTensorGetDimsSignature',
+        'Tensor.shapeSignature',
+      );
+    }
+    // TfLiteIntArray is `{int size; int data[];}`, and int is 32 bits on every
+    // platform TensorFlow Lite supports.
+    final dims = getDimsSignature(_tensor).cast<Int32>();
+    if (dims == nullptr) return const <int>[];
+    return List<int>.unmodifiable(dims.asTypedList(dims[0] + 1).skip(1));
+  }
 
   /// Underlying data buffer as bytes.
   Uint8List get data {
@@ -283,7 +326,9 @@ class Tensor {
 }
 
 /// Bytes per element for fixed-width tensor types, or -1 when the element
-/// width is not a per-element constant (strings, packed int4, resources).
+/// width is not a per-element constant (strings, packed int2/int4/uint4,
+/// resources). Mirrors `TfLiteTypeGetSize` in TensorFlow 2.22.0, which
+/// returns 0 for those types.
 int _fixedElementByteSize(TensorType type) {
   switch (type) {
     case TensorType.float32:
@@ -298,16 +343,21 @@ int _fixedElementByteSize(TensorType type) {
     case TensorType.int16:
     case TensorType.uint16:
     case TensorType.float16:
+    case TensorType.bfloat16:
       return 2;
     case TensorType.int8:
     case TensorType.uint8:
     case TensorType.boolean:
+    case TensorType.float8e4m3fn:
+    case TensorType.float8e5m2:
       return 1;
     case TensorType.complex128:
       return 16;
     case TensorType.noType:
     case TensorType.string:
+    case TensorType.int2:
     case TensorType.int4:
+    case TensorType.uint4:
     case TensorType.resource:
     case TensorType.variant:
       return -1;

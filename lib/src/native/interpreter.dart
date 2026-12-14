@@ -26,6 +26,9 @@ import '../bindings/tensorflow_lite_bindings_generated.dart';
 import '../ffi/helper.dart';
 import '../util/flutter_asset_utils_stub.dart'
     if (dart.library.ui) '../util/flutter_asset_utils.dart';
+import '../custom_allocation_flags.dart';
+import 'custom_allocation.dart';
+import 'error_reporter.dart';
 import 'interpreter_options.dart';
 import 'model.dart';
 import 'signature_runner.dart';
@@ -47,8 +50,48 @@ class Interpreter {
   static String get version =>
       tfliteBinding.TfLiteVersion().cast<Utf8>().toDartString();
 
+  /// The major version of the `.tflite` model file schema the runtime
+  /// supports.
+  ///
+  /// Mirrors `TfLiteSchemaVersion` in the TensorFlow Lite C API (`c_api.h`)
+  /// and `TensorFlowLite.schemaVersion()` in the official Java API. "Model
+  /// files using schema versions different to this may not be supported by
+  /// the current version of the TF Lite Runtime."
+  static int get schemaVersion => tfliteBinding.TfLiteSchemaVersion();
+
+  /// The version of the TensorFlow Lite Extension APIs (the APIs for custom
+  /// ops and delegates) that the loaded runtime supports, for example
+  /// `"2.22.0"`.
+  ///
+  /// Mirrors `TfLiteExtensionApisVersion` in the TensorFlow Lite C API
+  /// (`c_api.h`, TF v2.22.0): "the version number of the TF Lite Extension
+  /// APIs supported by the (potentially dynamically loaded) TF Lite Runtime
+  /// library. The TF Lite "Extension APIs" are the APIs for extending TF Lite
+  /// with custom ops and delegates." It uses semantic versioning, like
+  /// [version].
+  ///
+  /// Throws an [UnsupportedError] when the runtime does not export
+  /// `TfLiteExtensionApisVersion`, as with the Google Play services runtime.
+  static String get extensionApisVersion {
+    if (!tfliteProvidesSymbol('TfLiteExtensionApisVersion')) {
+      throw tfliteSymbolUnsupported(
+        'TfLiteExtensionApisVersion',
+        'Interpreter.extensionApisVersion',
+      );
+    }
+    return tfliteBinding.TfLiteExtensionApisVersion()
+        .cast<Utf8>()
+        .toDartString();
+  }
+
   List<Tensor>? _inputTensors;
   List<Tensor>? _outputTensors;
+
+  ErrorReporterHandle? _errorReporter;
+
+  // Allocations set with setCustomAllocationForTensor, by tensor index. Held
+  // so the memory stays reachable (and cannot be freed) while in use.
+  final Map<int, CustomAllocation> _customAllocations = {};
 
   int? _inputTensorsCount;
   int? _outputTensorsCount;
@@ -120,8 +163,26 @@ class Interpreter {
     // Transfer buffer ownership: the interpreter references model weight data
     // directly via zero-copy, so the buffer must stay alive until the
     // interpreter is destroyed.
-    return Interpreter._(interpreter, hasActiveDelegate: hasActiveDelegate)
-      .._modelBuffer = model.detachBuffer();
+    // The interpreter keeps calling the options' error reporter after the
+    // options are deleted, so it holds its own reference to the listener.
+    // The CPU fallback's options share that listener (copyWithoutDelegates),
+    // so this is the listener of the interpreter in both cases.
+    final errorReporter = options == null
+        ? null
+        : interpreterOptionsErrorReporter[options];
+    errorReporter?.retain();
+    try {
+      return Interpreter._(interpreter, hasActiveDelegate: hasActiveDelegate)
+        .._modelBuffer = model.detachBuffer()
+        .._errorReporter = errorReporter;
+    } catch (_) {
+      // allocateTensors() failed, so no Interpreter owns the native
+      // interpreter or the listener reference. Delete the interpreter first:
+      // it must not outlive the listener it reports to.
+      tfliteBinding.TfLiteInterpreterDelete(interpreter);
+      errorReporter?.release();
+      rethrow;
+    }
   }
 
   /// Creates [Interpreter] from a model file
@@ -239,11 +300,21 @@ class Interpreter {
   /// Destroys the interpreter instance.
   void close() {
     checkState(!_deleted, message: 'Interpreter already deleted.');
+    // The C API requires signature runners to be deleted before the
+    // interpreter they came from.
+    for (final runner in _runSignatureRunners.values) {
+      if (!runner.isClosed) runner.close();
+    }
+    _runSignatureRunners.clear();
     tfliteBinding.TfLiteInterpreterDelete(_interpreter);
     if (_modelBuffer != null) {
       calloc.free(_modelBuffer!);
       _modelBuffer = null;
     }
+    _errorReporter?.release();
+    _errorReporter = null;
+    _customAllocations.values.forEach(releaseCustomAllocation);
+    _customAllocations.clear();
     _deleted = true;
   }
 
@@ -263,6 +334,26 @@ class Interpreter {
       'TfLiteInterpreterInvoke',
       tfliteBinding.TfLiteInterpreterInvoke(_interpreter),
     );
+  }
+
+  /// Requests cancellation of the in-flight [invoke] (and of in-flight
+  /// invocations of every [SignatureRunner] built from this interpreter).
+  ///
+  /// Mirrors `TfLiteInterpreterCancel` in the TensorFlow Lite C API
+  /// (`c_api.h`): "This only cancels `TfLiteInterpreterInvoke` calls that
+  /// happen before calling this and it does not cancel subsequent
+  /// invocations." Non-blocking and thread safe, so it is meant to be called
+  /// from another thread or isolate (for example through [address]) while
+  /// [invoke] runs. A cancelled [invoke] throws a [StateError] reporting
+  /// `kTfLiteCancelled`.
+  ///
+  /// Returns false when cancellation was not enabled with
+  /// [InterpreterOptions.cancellable], since the C API then returns
+  /// `kTfLiteError`. The Java equivalent is `Interpreter.setCancelled(true)`.
+  bool cancel() {
+    checkState(!_deleted, message: 'Interpreter already deleted.');
+    return tfliteBinding.TfLiteInterpreterCancel(_interpreter) ==
+        TfLiteStatus.kTfLiteOk;
   }
 
   /// Run for single input and output
@@ -380,6 +471,26 @@ class Interpreter {
     );
   }
 
+  /// The number of input tensors of the model.
+  ///
+  /// Mirrors `TfLiteInterpreterGetInputTensorCount` in the C API and
+  /// `Interpreter.getInputTensorCount()` in the official Java API.
+  int get inputTensorCount {
+    checkState(!_deleted, message: 'Interpreter already deleted.');
+    return _inputTensorsCount ??=
+        tfliteBinding.TfLiteInterpreterGetInputTensorCount(_interpreter);
+  }
+
+  /// The number of output tensors of the model.
+  ///
+  /// Mirrors `TfLiteInterpreterGetOutputTensorCount` in the C API and
+  /// `Interpreter.getOutputTensorCount()` in the official Java API.
+  int get outputTensorCount {
+    checkState(!_deleted, message: 'Interpreter already deleted.');
+    return _outputTensorsCount ??=
+        tfliteBinding.TfLiteInterpreterGetOutputTensorCount(_interpreter);
+  }
+
   /// Gets all output tensors associated with the model.
   List<Tensor> getOutputTensors() {
     return _outputTensors ??= _buildTensorList(
@@ -465,6 +576,156 @@ class Interpreter {
   int getOutputIndex(String opName) =>
       _findTensorIndex(opName, getOutputTensors(), 'Output');
 
+  /// The interpreter-wide tensor index of the input at [inputIndex] (an index
+  /// into the model's inputs, as for [getInputTensor]).
+  ///
+  /// Mirrors `TfLiteInterpreterGetInputTensorIndex` in the TensorFlow Lite C
+  /// API (`c_api_experimental.h`, TF v2.22.0): "Returns the tensor index
+  /// corresponding to the input tensor". Tensor indices are what
+  /// [setCustomAllocationForTensor] takes. The C function does not check
+  /// [inputIndex], so this throws a [RangeError] for an index outside
+  /// `0 <= inputIndex < inputTensorCount`.
+  ///
+  /// Throws an [UnsupportedError] when the runtime does not export the C
+  /// function.
+  int getInputTensorIndex(int inputIndex) {
+    checkState(!_deleted, message: 'Interpreter already deleted.');
+    _requireSymbol(
+      'TfLiteInterpreterGetInputTensorIndex',
+      'Interpreter.getInputTensorIndex',
+    );
+    RangeError.checkValidIndex(
+      inputIndex,
+      null,
+      'inputIndex',
+      tfliteBinding.TfLiteInterpreterGetInputTensorCount(_interpreter),
+    );
+    return tfliteBinding.TfLiteInterpreterGetInputTensorIndex(
+      _interpreter,
+      inputIndex,
+    );
+  }
+
+  /// The interpreter-wide tensor index of the output at [outputIndex] (an
+  /// index into the model's outputs, as for [getOutputTensor]).
+  ///
+  /// Mirrors `TfLiteInterpreterGetOutputTensorIndex` in the TensorFlow Lite C
+  /// API (`c_api_experimental.h`, TF v2.22.0): "Returns the tensor index
+  /// corresponding to the output tensor". Throws a [RangeError] for an index
+  /// outside `0 <= outputIndex < outputTensorCount`, and an
+  /// [UnsupportedError] when the runtime does not export the C function.
+  int getOutputTensorIndex(int outputIndex) {
+    checkState(!_deleted, message: 'Interpreter already deleted.');
+    _requireSymbol(
+      'TfLiteInterpreterGetOutputTensorIndex',
+      'Interpreter.getOutputTensorIndex',
+    );
+    RangeError.checkValidIndex(
+      outputIndex,
+      null,
+      'outputIndex',
+      tfliteBinding.TfLiteInterpreterGetOutputTensorCount(_interpreter),
+    );
+    return tfliteBinding.TfLiteInterpreterGetOutputTensorIndex(
+      _interpreter,
+      outputIndex,
+    );
+  }
+
+  /// Makes the tensor at [tensorIndex] use [allocation] as its buffer instead
+  /// of memory in the interpreter's arena, for example to read an output in
+  /// place or to share an input buffer with other code.
+  ///
+  /// Mirrors `TfLiteInterpreterSetCustomAllocationForTensor` in the
+  /// TensorFlow Lite C API (`c_api_experimental.h`, TF v2.22.0; the C++
+  /// `Interpreter::SetCustomAllocationForTensor`): "Assigns (or reassigns) a
+  /// custom memory allocation for the given tensor. `flags` is a bitmask, see
+  /// TfLiteCustomAllocationFlags. The runtime does NOT take ownership of the
+  /// underlying memory." It is marked "an experimental API and subject to
+  /// change". [tensorIndex] is an interpreter-wide tensor index; use
+  /// [getInputTensorIndex] or [getOutputTensorIndex] for inputs and outputs.
+  ///
+  /// The official conditions apply: the tensor must be one the arena
+  /// allocates ("In general, this is true for I/O tensors & variable
+  /// tensors"), [allocation] must hold at least the tensor's size in bytes
+  /// ("This condition is checked again if any tensors are resized"), and
+  /// [CustomAllocation.data] must be aligned to
+  /// [CustomAllocation.defaultTensorAlignment] unless [flags] contains
+  /// [CustomAllocationFlags.skipAlignCheck].
+  ///
+  /// "User needs to call TfLiteInterpreterAllocateTensors() after this", so
+  /// this marks the interpreter unallocated: call [allocateTensors] before
+  /// [invoke] ([run] and [runForMultipleInputs] do it for you). A buffer that
+  /// is too small makes [allocateTensors] throw.
+  ///
+  /// The interpreter keeps [allocation] until it is closed or the tensor is
+  /// given another allocation, and [CustomAllocation.free] refuses to free it
+  /// meanwhile.
+  ///
+  /// Throws a [RangeError] for an invalid [tensorIndex], a [StateError] if the
+  /// allocation was freed or the runtime rejects it (a tensor the arena does
+  /// not allocate, or misaligned data), and an [UnsupportedError] when the
+  /// runtime does not export the C function.
+  void setCustomAllocationForTensor(
+    int tensorIndex,
+    CustomAllocation allocation, {
+    int flags = CustomAllocationFlags.none,
+  }) {
+    checkState(!_deleted, message: 'Interpreter already deleted.');
+    checkState(!allocation.isFreed, message: 'CustomAllocation already freed.');
+    _requireSymbol(
+      'TfLiteInterpreterSetCustomAllocationForTensor',
+      'Interpreter.setCustomAllocationForTensor',
+    );
+    // The C function indexes the tensor array without a bounds check;
+    // TfLiteInterpreterGetTensor returns null for an invalid index.
+    if (tensorIndex < 0 ||
+        (tfliteProvidesSymbol('TfLiteInterpreterGetTensor') &&
+            tfliteBinding.TfLiteInterpreterGetTensor(
+                  _interpreter,
+                  tensorIndex,
+                ) ==
+                nullptr)) {
+      throw RangeError.value(
+        tensorIndex,
+        'tensorIndex',
+        'Not a tensor index of this interpreter',
+      );
+    }
+    final custom = calloc<TfLiteCustomAllocation>();
+    try {
+      custom.ref
+        ..data = allocation.data
+        ..bytes = allocation.bytes;
+      checkTfLiteStatus(
+        'TfLiteInterpreterSetCustomAllocationForTensor',
+        tfliteBinding.TfLiteInterpreterSetCustomAllocationForTensor(
+          _interpreter,
+          tensorIndex,
+          custom,
+          flags,
+        ),
+      );
+    } finally {
+      calloc.free(custom);
+    }
+    retainCustomAllocation(allocation);
+    final previous = _customAllocations[tensorIndex];
+    _customAllocations[tensorIndex] = allocation;
+    if (previous != null) releaseCustomAllocation(previous);
+    _allocated = false;
+    // Tensor wrappers cache nothing about the buffer, but the cached lists
+    // are rebuilt after the next allocation like after a resize.
+    _inputTensors = null;
+    _outputTensors = null;
+  }
+
+  static void _requireSymbol(String symbol, String feature) {
+    if (!tfliteProvidesSymbol(symbol)) {
+      throw tfliteSymbolUnsupported(symbol, feature);
+    }
+  }
+
   /// Sets every variable tensor to zero (an int8 tensor to its quantization
   /// zero point), the same state [allocateTensors] leaves them in.
   ///
@@ -540,6 +801,62 @@ class Interpreter {
   /// `['train', 'infer', 'get_weights', 'set_weights']`.
   List<String> get signatureKeys =>
       List.generate(signatureCount, getSignatureKey, growable: false);
+
+  // Runners that runSignature keeps per key, as the Java Interpreter does; the
+  // null key (the default signature) is stored under null.
+  final Map<String?, SignatureRunner> _runSignatureRunners = {};
+
+  /// Runs model inference on the signature identified by [signatureKey].
+  ///
+  /// Mirrors `runSignature(inputs, outputs, signatureKey)` in the official
+  /// Java `InterpreterApi`
+  /// (TF v2.22.0): [inputs] maps each input name in the signature to an input
+  /// object, and [outputs] maps output names to the objects to fill. "This
+  /// may be empty if the caller wishes to query the Tensor data directly after
+  /// inference." Inputs and outputs take the same objects as [run]; an input
+  /// whose shape differs from its tensor's resizes that tensor first.
+  ///
+  /// When [signatureKey] is null this runs the default signature, which is
+  /// what Java's two-argument `runSignature(inputs, outputs)` does. The C API
+  /// (`TfLiteInterpreterGetSignatureRunner` with a null key) then picks the
+  /// signature on the primary subgraph, or, for a model with no signatures, a
+  /// placeholder signature over the model's inputs and outputs.
+  ///
+  /// The runner for each key is created once and reused, and [close] deletes
+  /// it. Use [getSignatureRunner] when you need the runner itself.
+  ///
+  /// Throws an [ArgumentError] if [inputs] is empty ("Input error: Inputs
+  /// should not be null or empty.", as in Java), if the signature or a tensor
+  /// name is not found, and a [StateError] if inference fails.
+  void runSignature(
+    Map<String, Object> inputs,
+    Map<String, Object> outputs, [
+    String? signatureKey,
+  ]) {
+    checkState(!_deleted, message: 'Interpreter already deleted.');
+    checkArgument(
+      inputs.isNotEmpty,
+      message: 'Input error: Inputs should not be null or empty.',
+    );
+    final runner = _runSignatureRunners[signatureKey] ??= signatureKey == null
+        ? _defaultSignatureRunner()
+        : getSignatureRunner(signatureKey);
+    runner.run(inputs, outputs);
+  }
+
+  SignatureRunner _defaultSignatureRunner() {
+    final runner = tfliteBinding.TfLiteInterpreterGetSignatureRunner(
+      _interpreter,
+      nullptr,
+    );
+    checkArgument(
+      isNotNull(runner),
+      message:
+          'The model has no default signature. '
+          'Available signatures: ${signatureKeys.join(', ')}',
+    );
+    return SignatureRunner(runner);
+  }
 
   /// Returns a [SignatureRunner] for the signature identified by [signatureKey].
   ///

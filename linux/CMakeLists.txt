@@ -68,7 +68,7 @@ option(FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME
   "Bundle flutter_litert's CompiledModel runtime (libLiteRt and the WebGPU accelerator)"
   ON)
 
-# The WebGPU GPU accelerator (~18 MB) is fetched at build time from a GitHub
+# The WebGPU GPU accelerator (~17 MB) is fetched at build time from a GitHub
 # release rather than bundled in the published pub.dev package, which must stay
 # under the 100 MiB limit. Downloaded (verified by SHA-256) only if it is not
 # already present with the pinned hash.
@@ -135,11 +135,11 @@ if(FLUTTER_LITERT_TARGET_IS_X86_64)
   if(FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME)
     flutter_litert_fetch_lib(
       "${CMAKE_CURRENT_SOURCE_DIR}/lib/libLiteRtWebGpuAccelerator.so"
-      "https://github.com/google-ai-edge/flutter_litert/releases/download/litert-desktop-gpu-v2.3.0/libLiteRtWebGpuAccelerator.so"
-      "b67f193ae6eb8ad3a15349f54aba696c97d6f981c92bc2eb1096cbe9e2835b25")
+      "https://github.com/google-ai-edge/flutter_litert/releases/download/litert-desktop-gpu-v2.4.1/libLiteRtWebGpuAccelerator.so"
+      "c4343e7fa26a382432a48add27339f7a4b5d30502b3cca65a474bf6bcfc22d1e")
     list(APPEND flutter_litert_bundled_libraries
       # LiteRT Next runtime (CompiledModel API) + WebGPU/Vulkan GPU accelerator,
-      # x86_64; from the official ai-edge-litert 2.3.0 PyPI wheel. The runtime
+      # x86_64; from the official ai-edge-litert 2.4.1 PyPI wheel. The runtime
       # discovers the accelerator by scanning its own directory for the bare
       # soname, so both must land in the same bundled lib/ dir.
       "${CMAKE_CURRENT_SOURCE_DIR}/lib/libLiteRt.so"

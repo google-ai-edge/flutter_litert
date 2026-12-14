@@ -174,7 +174,7 @@ lines.
 ```yaml
 dependencies:
   # tflite_flutter: ^0.11.0
-  flutter_litert: ^4.1.0
+  flutter_litert: ^4.4.0
 ```
 
 **2. Change the import.**
@@ -552,10 +552,10 @@ validates integration only, because it has no Neural Engine; the iOS figures in
 
 > **This is not a drop-in feature.** Unlike Apple, where the Neural Engine
 > works with no setup, Android NPU requires *you* to supply the vendor runtime.
-> Qualcomm's public QAIRT archive is a ~2.6 GB one-time download on your build
+> Qualcomm's public QAIRT archive is a ~3.0 GB one-time download on your build
 > machine. Seven of its libraries, plus LiteRT's two Qualcomm libraries from
 > Google Maven, are staged and wired into Gradle by absolute path. What ships is
-> far smaller: **about 110 MB per SoC generation**, or ~330 MB if you bundle
+> far smaller: **about 117 MB per SoC generation**, or ~350 MB if you bundle
 > v73, v75, and v79 together. A fused APK covers **one
 > generation only**, so broad distribution wants Play Feature Delivery, which
 > sends a device just the module matching its chip. Budget real integration
@@ -576,10 +576,10 @@ Requirements:
 
 - Android API 31 or newer and `arm64-v8a`;
 - a vendor/SoC supported by the selected LiteRT runtime;
-- the Qualcomm runtime libraries matching the bundled LiteRT version (2.3.2):
+- the Qualcomm runtime libraries matching the bundled LiteRT version (2.4.1):
   `libLiteRtCompilerPlugin_Qualcomm.so` and `libLiteRtDispatch_Qualcomm.so`
-  from the `com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.3.2` AAR,
-  plus the seven QAIRT 2.50.0.260828 libraries for the device's HTP
+  from the `com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1` AAR,
+  plus the seven QAIRT 2.52.0.261104 libraries for the device's HTP
   generation;
 - `packaging { jniLibs { useLegacyPackaging = true } }` in the app module,
   because LiteRT must scan real files rather than compressed APK entries.
@@ -662,7 +662,8 @@ missed the conservative 1% CPU-reference tolerance and must not be enabled
 without application-level accuracy validation. These results were recorded with
 LiteRT 2.1.6 and QAIRT 2.47. On LiteRT 2.3.2 with QAIRT 2.50, the Galaxy S23
 model matrix has so far been re-run; the guide lists what changed there,
-including NPU cells that selfie segmentation no longer passes.
+including NPU cells that selfie segmentation no longer passes. The matrix has
+not yet been re-run on LiteRT 2.4.1 with QAIRT 2.52.
 
 ### CompiledModel GPU on Android
 
@@ -747,7 +748,7 @@ final model = CompiledModel.fromFileWithConfig(
 * `gpuBackend` picks the GPU API of Android's GPU accelerator:
   `GpuBackend.openCl` (`backend = 1`) or `GpuBackend.openGl`
   (`backend = 3`, OpenGL ES). LiteRT's own comment on that value
-  (`litert/c/litert_common.h`, tag v2.3.2) is
+  (`litert/c/litert_common.h`, tags v2.3.2 and v2.4.1) is
   `kLiteRtGpuBackendOpenGl = 3,  // Experimental, do not use.` By default
   the accelerator uses OpenCL, and OpenGL ES when the device has no OpenCL;
   with `openCl` a device without OpenCL fails instead.
@@ -780,9 +781,17 @@ final model = CompiledModel.fromFileWithConfig(
   );
   ```
 
-* With a `GpuCompilationCache`, use a different `key` when you change
-  `gpuStorageType` or `gpuBackend`. Whether LiteRT's program cache tells
-  entries apart by these settings is not verified.
+* With a `GpuCompilationCache`, LiteRT's
+  `DelegateKernel::ComputeOptionsFingerprint()` includes both
+  `use_buffer_storage_type` and the GPU backend name in each entry's
+  fingerprint (checked in LiteRT 2.3.2, 2.4.1 and head source), matching the
+  cache section above. On-device cache reuse across `gpuStorageType` or
+  `gpuBackend` switches has not been measured yet, so use a distinct `key` if
+  you want separate cache files until you verify reuse on your target device.
+* On Android, `GpuBackend.openGl` uses its own isolate-wide LiteRT environment
+  rather than sharing the default OpenCL environment, avoiding an upstream
+  LiteRT delegate-environment type confusion when an isolate uses both
+  `openGl` and `auto`/`openCl`.
 * `auto`, the default for both, sends nothing: the GPU options are the same
   as without the settings. Like `gpuCache`, both are used only by the GPU
   attempt; CPU and NPU policies and the CPU fallback ignore them. On the
@@ -922,7 +931,7 @@ await isolateInterpreter.run(input, output);
 To check which TFLite runtime version is loaded:
 
 ```dart
-print('TFLite version: ${Interpreter.version}'); // e.g. "2.21.0"
+print('TFLite version: ${Interpreter.version}'); // e.g. "2.22.0"
 ```
 
 ### Delegates
@@ -1333,7 +1342,7 @@ Add [`flutter_litert_flex`](https://pub.dev/packages/flutter_litert_flex) to you
 
 ```yaml
 dependencies:
-  flutter_litert: ^4.1.0
+  flutter_litert: ^4.4.0
   flutter_litert_flex: ^2.1.0
 ```
 
@@ -1905,10 +1914,11 @@ dependencies:
   camera_desktop: ^2.0.0   # Windows, macOS, Linux streaming
 ```
 
-Desktop frames arrive as a single 4-channel plane. `prepareCameraFrameFromImage`
-reads its byte order from `CameraImage.format.raw`, so it decodes both
-camera_desktop 2.x (BGRA on every platform) and 1.x (RGBA on Linux and Windows)
-correctly without an `isBgra` argument.
+Desktop and web frames arrive as a single 4-channel plane.
+`prepareCameraFrameFromImage` reads its byte order from
+`CameraImage.format.raw`, so it decodes camera_desktop 2.x (`'BGRA'` on every
+desktop platform), camera_desktop 1.x (`'RGBA'` on Linux and Windows), and
+camera_web 0.3.6+ (`'rgba8888'`) correctly without an `isBgra` argument.
 
 On Android, set `imageFormatGroup: ImageFormatGroup.yuv420` on the
 `CameraController` to prevent a JPEG fallback. It is ignored on desktop.
@@ -1942,6 +1952,104 @@ Each exposes two levels: a one-call `...FromCameraImage` that performs packing,
 colour conversion, rotation, and downscale inside its detection isolate, and a
 lower-level `...FromCameraFrame` that takes a `CameraFrame` you built yourself,
 for when you want to control rotation or share one frame across detectors.
+
+## Model loading types for packages
+
+`package:flutter_litert/model_loading_manifest.dart` is for packages built on
+flutter_litert whose models are too large to publish with their code. Such a
+package keeps a manifest of its model files (name, size, SHA-256 and hosts)
+and loads them at run time or bundles them at build time. This library holds
+the parts of that which need no dependency, so that packages can share them:
+
+- `ModelManifest`, `ModelFile`, `ModelHost`, `ModelSource`, `ModelUsage` and
+  `ModelOption`: what the files are, where they are hosted, and which uses of
+  the package's API need which file.
+- `scanModelUsage`: finds the files an app needs by scanning its Dart source
+  for those uses.
+- `ModelException`, `ModelErrorReason`, `ModelAttempt` and
+  `ModelDownloadProgress`: what a loader reports. A package's exception
+  extends `ModelException`, so an app can catch one type for every package.
+
+It is pure Dart: it imports neither Flutter nor `dart:io`, so one manifest
+serves the app on every platform, including the web, and a command run with
+`dart run`. It is not exported by
+`package:flutter_litert/flutter_litert.dart`, and an app normally never
+imports it: it uses the package it depends on.
+
+Loading, downloading, verifying and caching the files are not part of
+flutter_litert. They need packages such as `http`, `crypto` and
+`path_provider`, which stay dependencies of the package that uses them.
+
+A manifest:
+
+```dart
+// lib/src/my_detection_model_manifest.dart
+import 'package:flutter_litert/model_loading_manifest.dart';
+
+const _releases = ModelHost(
+  id: 'releases',
+  label: 'Releases',
+  base: 'https://example.com/my_detection/models-v1',
+);
+
+const ModelManifest myDetectionModelManifest = ModelManifest(
+  package: 'my_detection',
+  modelsClass: 'MyModels',
+  bundledDirectory: 'assets/my_detection/models',
+  files: [
+    ModelFile(
+      name: 'detector.tflite',
+      sizeBytes: 1048576,
+      sha256: '<64 hex digits>',
+      description: 'Finds the objects.',
+      package: 'my_detection',
+      version: 'models-v1',
+      nativeHosts: [_releases],
+      webHosts: [_releases],
+    ),
+  ],
+  usage: ModelUsage(triggers: ['MyDetector'], baseFiles: ['detector.tflite']),
+);
+```
+
+The package's exception type:
+
+```dart
+class MyModelException extends ModelException {
+  const MyModelException({
+    required super.reason,
+    required super.file,
+    required super.message,
+    super.attempts,
+  });
+}
+```
+
+Its `reason` is a `ModelErrorReason` (`notBundled`, `notAllowed`, `offline`,
+`timeout`, `notFound`, `httpError`, `checksumMismatch` or
+`cacheWriteFailed`), and `attempts` lists every attempt.
+
+The scanner, which a package's build-time command uses to bundle only the
+files an app needs:
+
+```dart
+final scan = scanModelUsage(myDetectionModelManifest, {
+  'lib/main.dart': source,
+});
+print(scan.files); // The model files this code needs.
+print(scan.reasons); // One line per decision.
+```
+
+It looks for the uses the manifest's `ModelUsage` lists: the detector class
+(`triggers`), named arguments that choose a model (`options`, for a bool or an
+enum parameter, optionally only when another option has a given value:
+`enabledBy` and `enabledValues`), and other identifiers (`tokens`). The scan
+reads tokens, not types, and it is conservative: a value it cannot read as a
+constant takes every file that option could need.
+
+`modelLoadingCoreVersion` is the version of these types. Generated code can
+assert `isModelLoadingCoreCompatible(major: 3, minor: 1)` so that an app that
+resolves an older flutter_litert fails with a clear message.
 
 ## Platform support
 
@@ -1994,18 +2102,18 @@ flutter_litert bundles one native runtime per API on most platforms. The classic
 
 | Platform | Interpreter runtime | CompiledModel runtime |
 |----------|---------------------|-----------------------|
-| Android | LiteRT 2.3.2 (CPU / XNNPACK) | LiteRT 2.3.2, the same library (CPU / OpenCL/GL GPU / app-provided NPU) |
-| iOS | TensorFlow Lite 2.21.0 | LiteRT 2.3.2 (CPU / Metal GPU / Core ML NPU) |
-| macOS | TensorFlow Lite 2.21.0 | LiteRT 2.3.0 (CPU / Metal GPU / Core ML NPU) |
-| Windows | TensorFlow Lite 2.21.0 | LiteRT Next 2.3.0 |
-| Linux | TensorFlow Lite 2.21.0 | LiteRT Next 2.3.0 |
+| Android | LiteRT 2.4.1 (CPU / XNNPACK) | LiteRT 2.4.1, the same library (CPU / OpenCL/GL GPU / app-provided NPU) |
+| iOS | TensorFlow Lite 2.22.0 | LiteRT 2.4.1 (CPU / Metal GPU / Core ML NPU) |
+| macOS | TensorFlow Lite 2.22.0 | LiteRT 2.4.1 (CPU / Metal GPU / Core ML NPU) |
+| Windows | TensorFlow Lite 2.22.0 | LiteRT Next 2.4.1 |
+| Linux | TensorFlow Lite 2.22.0 | LiteRT Next 2.4.1 |
 | Web | LiteRT.js 2.6.0 / TFLite.js (WASM) | LiteRT.js 2.6.0 (WASM / WebGPU) |
 
 Bundling:
-- Android: the runtime comes from Google's official Maven AARs (`com.google.ai.edge.litert`), extracted automatically by Gradle. The plugin takes `libLiteRt.so` for `arm64-v8a`, `armeabi-v7a`, and `x86_64` from the `litert` 2.3.2 AAR, and `libLiteRtClGlAccelerator.so` by default for `arm64-v8a` and `x86_64` from the `litert-gpu` 2.3.2 AAR. The `Interpreter` and `CompiledModel` both load that one `libLiteRt.so`. 32-bit `x86` is not packaged, and `minSdk` is 24. The AARs' Java classes are not added to the app. SoC-specific NPU runtimes remain app-provided.
-- iOS: the Interpreter ships as TensorFlowLiteC xcframeworks (SPM remote binary targets, or vendored via CocoaPods); CompiledModel ships as the `LiteRt` and `LiteRtMetalAccelerator` xcframeworks (release `litert-ios-v2.0.0`, the same files for SPM and CocoaPods): the runtime is built from the LiteRT v2.3.2 source tag with LiteRT's runtime-only export list, and the Metal accelerator is Google's v2.3.0 release build. Both are built for iOS 15.0, which is the plugin's minimum.
-- macOS: the Interpreter is the prebuilt TensorFlow Lite C library; CompiledModel is the `libLiteRt` and `libLiteRtMetalAccelerator` pair from the official `ai-edge-litert` 2.3.0 wheel (LiteRT 2.3.2 ships no new macOS binaries), plus a Core ML NPU delegate built from the LiteRT v2.3.2 source; all bundled via CocoaPods or SPM.
-- Windows, Linux: the Interpreter is the prebuilt TensorFlow Lite C library bundled via CMake; CompiledModel is the `libLiteRt` library from the official `ai-edge-litert` 2.3.0 wheel, bundled via CMake. Both are x86_64 only. See [Linux and Windows build options](#linux-and-windows-build-options) for Linux arm64 and for leaving the CompiledModel runtime out of the bundle.
+- Android: the runtime comes from Google's official Maven AARs (`com.google.ai.edge.litert`), extracted automatically by Gradle. The plugin takes `libLiteRt.so` for `arm64-v8a`, `armeabi-v7a`, and `x86_64` from the `litert` 2.4.1 AAR, and `libLiteRtClGlAccelerator.so` by default for `arm64-v8a` and `x86_64` from the `litert-gpu` 2.4.1 AAR. The `Interpreter` and `CompiledModel` both load that one `libLiteRt.so`. 32-bit `x86` is not packaged, and `minSdk` is 24. The AARs' Java classes are not added to the app. SoC-specific NPU runtimes remain app-provided.
+- iOS: the Interpreter ships as TensorFlowLiteC xcframeworks (SPM remote binary targets, or vendored via CocoaPods); CompiledModel ships as the `LiteRt` and `LiteRtMetalAccelerator` xcframeworks (release `litert-ios-v2.4.1`, the same files for SPM and CocoaPods): the runtime is Google's runtime-only LiteRT 2.4.1 iOS build (only the LiteRT C API exported) and the Metal accelerator is Google's 2.4.1 build, both from `storage.googleapis.com/litert/binaries/2.4.1/`. Both are built for iOS 15.0, which is the plugin's minimum.
+- macOS: the Interpreter is the prebuilt TensorFlow Lite C library; CompiledModel is the `libLiteRt` and `libLiteRtMetalAccelerator` pair from the official `ai-edge-litert` 2.4.1 wheel, plus a Core ML NPU delegate built from the LiteRT v2.4.1 source; all bundled via CocoaPods or SPM.
+- Windows, Linux: the Interpreter is the prebuilt TensorFlow Lite C library bundled via CMake; CompiledModel is the `libLiteRt` library from the official `ai-edge-litert` 2.4.1 wheel, bundled via CMake. Both are x86_64 only. See [Linux and Windows build options](#linux-and-windows-build-options) for Linux arm64 and for leaving the CompiledModel runtime out of the bundle.
 - Windows runtime DLLs: since 4.1.0 the Interpreter library (`libtensorflowlite_c-win.dll`) is built with the static C runtime (`/MT`). It imports only `KERNEL32.dll` and needs no Visual C++ redistributable. Google's `libLiteRt.dll` imports `vcruntime140_threads.dll`, which many machines do not have, so the plugin bundles that file next to it. It is Microsoft's unmodified redistributable file from the Visual C++ 2022 redistributable (`Microsoft.VC143.CRT`, version 14.44.35211.0). Without it, `CompiledModel` fails to load on those machines with error 126. `tflite_custom_ops.dll` still uses the dynamic C runtime.
 - Web: the Interpreter runs on LiteRT.js (`@litertjs/core@2.6.0`, auto-loaded by `LiteRtInterpreter`) or TFLite.js (`tflite-js@v0.0.1-alpha.10`, loaded via `initializeWeb()`). CompiledModel runs on that same auto-loaded LiteRT.js runtime through its async API; see [CompiledModel on the web](#compiledmodel-on-the-web).
 
@@ -2026,13 +2134,13 @@ set(FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME OFF)
 include(flutter/generated_plugins.cmake)
 ```
 
-With `OFF` the plugin skips an 18.9 MB download and 27 MB of bundle on Linux, and a 50 MB download and 57 MB of bundle on Windows. In both settings it bundles the TensorFlow Lite C library used by `Interpreter`, the custom ops library, and on Windows `vcruntime140_threads.dll`, so `Interpreter` is not affected. `CompiledModel` then runs on whatever `libLiteRt` the app bundle contains (`lib/libLiteRt.so` next to the executable on Linux, `libLiteRt.dll` next to the executable on Windows). The plugin does not check that library's version, and it must be compatible with the LiteRT 2.3 C API that the plugin binds. If the bundle has no `libLiteRt`, creating a `CompiledModel` throws `UnsupportedError`. (An app started from its project directory, as `flutter run` and `flutter test` do, can still find the plugin's own `libLiteRt` in the package directory through the loader's development fallback. A deployed app cannot.)
+With `OFF` the plugin skips a 17.4 MB download and 26 MB of bundle on Linux, and a 46 MB download and 53 MB of bundle on Windows. In both settings it bundles the TensorFlow Lite C library used by `Interpreter`, the custom ops library, and on Windows `vcruntime140_threads.dll`, so `Interpreter` is not affected. `CompiledModel` then runs on whatever `libLiteRt` the app bundle contains (`lib/libLiteRt.so` next to the executable on Linux, `libLiteRt.dll` next to the executable on Windows). The plugin does not check that library's version, and it must be compatible with the LiteRT 2.4.1 C API that the plugin binds. If the bundle has no `libLiteRt`, creating a `CompiledModel` throws `UnsupportedError`. (An app started from its project directory, as `flutter run` and `flutter test` do, can still find the plugin's own `libLiteRt` in the package directory through the loader's development fallback. A deployed app cannot.)
 
 **Linux architectures.** The plugin's prebuilt Linux libraries are x86_64 only, and since 4.1.0 they are bundled only when the target is x86_64. For any other target (for example Linux arm64) the app still builds, the plugin bundles only its custom ops library, which is compiled from source, and CMake prints a warning that no native runtime is available. On such a target `Interpreter` throws `UnsupportedError` when it is first used. `CompiledModel` works only if another package puts a `libLiteRt.so` for that architecture in the bundle's `lib` directory, and throws `UnsupportedError` otherwise.
 
 ### Open-source notices for the Android runtime
 
-Google's `litert` and `litert-gpu` 2.3.2 AARs carry a `LICENSE` (Apache 2.0) and a `THIRD_PARTY_NOTICE.txt` for the code compiled into `libLiteRt.so` and `libLiteRtClGlAccelerator.so`. Several of those licences (BSD-style ones among them) require the copyright notice to be reproduced with binary redistributions. The plugin extracts only the `.so` files, so it ships both notice files unchanged in [`android/licenses/litert-2.3.2/`](android/licenses/litert-2.3.2/) (the two AARs carry identical copies). An Android app that bundles the plugin's runtime (the default build, or `flutterLitert.runtime=auto`) should include them in its open-source notices. Neither Flutter's `showLicensePage` nor the Android build adds them for you. With `flutterLitert.runtime=playServices` the APK contains no LiteRT runtime from the plugin. An app that packages a Qualcomm NPU runtime should also include the notices from the `litert-npu-runtime-qualcomm` AAR, whose `THIRD_PARTY_NOTICE.txt` differs from these, and from QAIRT.
+Google's `litert` and `litert-gpu` 2.4.1 AARs carry a `LICENSE` (Apache 2.0) and a `THIRD_PARTY_NOTICE.txt` for the code compiled into `libLiteRt.so` and `libLiteRtClGlAccelerator.so`. Several of those licences (BSD-style ones among them) require the copyright notice to be reproduced with binary redistributions. The plugin extracts only the `.so` files, so it ships both notice files unchanged in [`android/licenses/litert-2.4.1/`](android/licenses/litert-2.4.1/) (the two AARs carry identical copies). An Android app that bundles the plugin's runtime (the default build, or `flutterLitert.runtime=auto`) should include them in its open-source notices. Neither Flutter's `showLicensePage` nor the Android build adds them for you. With `flutterLitert.runtime=playServices` the APK contains no LiteRT runtime from the plugin. An app that packages a Qualcomm NPU runtime should also include the notices from the `litert-npu-runtime-qualcomm` AAR, whose `THIRD_PARTY_NOTICE.txt` differs from these, and from QAIRT.
 
 ## Web support
 

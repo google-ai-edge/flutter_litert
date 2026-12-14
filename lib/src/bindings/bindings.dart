@@ -152,3 +152,45 @@ TensorFlowLiteBindings _playServicesBindings() {
 final tfliteBinding = usesPlayServicesRuntime
     ? _playServicesBindings()
     : TensorFlowLiteBindings(_dylib);
+
+/// Looks up an optional TfLite C API symbol in the runtime [tfliteBinding]
+/// uses, or returns null when that runtime does not export it.
+///
+/// Use it for functions that only some runtimes export (the Play services
+/// client and the Windows DLL lack several), so that an older or different
+/// runtime gives a clear [UnsupportedError] at call time instead of a crash at
+/// load time. The Play services client exports its C API with a `Gms` prefix.
+Pointer<T>? lookupOptionalTfLiteSymbol<T extends NativeType>(String name) {
+  // Touch the bindings first: on Play services this waits for the runtime.
+  tfliteBinding;
+  final DynamicLibrary library;
+  final String symbol;
+  if (usesPlayServicesRuntime) {
+    library = DynamicLibrary.open(playServicesTfLiteLibrary);
+    symbol = 'Gms$name';
+  } else {
+    library = _dylib;
+    symbol = name;
+  }
+  if (!library.providesSymbol(symbol)) return null;
+  return library.lookup<T>(symbol);
+}
+
+/// Whether the runtime [tfliteBinding] uses exports the TfLite C API function
+/// [name].
+bool tfliteProvidesSymbol(String name) =>
+    lookupOptionalTfLiteSymbol<Void>(name) != null;
+
+/// The error for [feature] when the loaded runtime does not export [symbol].
+UnsupportedError tfliteSymbolUnsupported(String symbol, String feature) {
+  if (usesPlayServicesRuntime) {
+    return playServicesUnsupported(
+      '$feature ($symbol)',
+      'Use the default bundled runtime for this feature.',
+    );
+  }
+  return UnsupportedError(
+    'flutter_litert: $feature needs the TensorFlow Lite C function $symbol, '
+    'which the loaded runtime library does not export.',
+  );
+}

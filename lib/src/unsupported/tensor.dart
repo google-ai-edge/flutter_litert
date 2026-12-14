@@ -28,6 +28,11 @@ class Tensor {
   List<int> get shape =>
       throw UnsupportedError('Tensor.shape is not supported on this platform');
 
+  /// Not supported on this platform: throws an [UnsupportedError].
+  List<int> get shapeSignature => throw UnsupportedError(
+    'Tensor.shapeSignature is not supported on this platform',
+  );
+
   /// Underlying data buffer as bytes.
   Uint8List get data =>
       throw UnsupportedError('Tensor.data is not supported on this platform');

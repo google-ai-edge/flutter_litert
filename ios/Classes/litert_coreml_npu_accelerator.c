@@ -139,7 +139,7 @@ enum {
   kLiteRtAcceleratorDefMajorVersion = 1,
 };
 
-// The iOS LiteRT runtime is built from LiteRT v2.3.2. Its accelerator
+// The iOS LiteRT runtime is Google's LiteRT 2.4.1 build. Its accelerator
 // definition starts with an ABI header, delegate wrappers own the delegate
 // through a deleter passed to LiteRtWrapDelegate, and there is no separate
 // destroy-delegate callback in LiteRtAcceleratorDefV1. Registering the
@@ -250,9 +250,16 @@ static void LoadLiteRtSymbols(void) {
 
 #undef LOAD_LITERT
 
+  // LiteRT 2.4.0 renamed the CPU accelerator definition after its backend
+  // (LiteRtStaticLinkedAcceleratorXnnpackDef; a YNNPACK one was added next to
+  // it). LiteRT 2.3.x exports it as LiteRtStaticLinkedAcceleratorCpuDef.
   const LiteRtAcceleratorDefV1Prefix* const* cpu_def =
-      (const LiteRtAcceleratorDefV1Prefix* const*)ResolveRequired(
-          "LiteRtStaticLinkedAcceleratorCpuDef");
+      (const LiteRtAcceleratorDefV1Prefix* const*)dlsym(
+          RTLD_DEFAULT, "LiteRtStaticLinkedAcceleratorXnnpackDef");
+  if (cpu_def == NULL) {
+    cpu_def = (const LiteRtAcceleratorDefV1Prefix* const*)ResolveRequired(
+        "LiteRtStaticLinkedAcceleratorCpuDef");
+  }
   if (cpu_def == NULL || !IsCompatibleAcceleratorDef(*cpu_def)) {
     return;
   }

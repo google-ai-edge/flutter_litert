@@ -124,7 +124,8 @@ _bindCreateModelFromBuffer(DynamicLibrary dylib) =>
 /// [CompiledModel].
 final class LiteRtBindings {
   LiteRtBindings(DynamicLibrary dylib)
-    : createEnvironment = dylib
+    : _dylib = dylib,
+      createEnvironment = dylib
           .lookupFunction<
             Int32 Function(
               Int32,
@@ -521,6 +522,160 @@ final class LiteRtBindings {
   final int Function(Pointer<Void>) clearTensorBufferEvent;
   final int Function(Pointer<Void>, int) waitEvent;
   final void Function(Pointer<Void>) destroyEvent;
+
+  final DynamicLibrary _dylib;
+
+  // LiteRT 2.4.1 additions. These are looked up lazily and are null when the
+  // loaded runtime does not export them (an older bundled runtime, or a
+  // runtime supplied by the app), so loading such a runtime never fails and
+  // the Dart API that needs one throws UnsupportedError instead.
+
+  /// `LiteRtGetCompiledModelLastInferenceDuration(LiteRtCompiledModelConst,
+  /// int64_t*)`, LiteRT 2.4.1. Null when the runtime does not export it.
+  late final int Function(Pointer<Void>, Pointer<Int64>)?
+  getCompiledModelLastInferenceDuration = _lookupOrNull(
+    'LiteRtGetCompiledModelLastInferenceDuration',
+    (name) =>
+        _dylib.lookupFunction<
+          Int32 Function(Pointer<Void>, Pointer<Int64>),
+          int Function(Pointer<Void>, Pointer<Int64>)
+        >(name),
+  );
+
+  /// `LiteRtCompiledModelIsNonCpuFullyAccelerated(LiteRtCompiledModel,
+  /// bool*)`, LiteRT 2.4.1. Null when the runtime does not export it.
+  late final int Function(Pointer<Void>, Pointer<Uint8>)?
+  isNonCpuFullyAccelerated = _lookupOrNull(
+    'LiteRtCompiledModelIsNonCpuFullyAccelerated',
+    (name) =>
+        _dylib.lookupFunction<
+          Int32 Function(Pointer<Void>, Pointer<Uint8>),
+          int Function(Pointer<Void>, Pointer<Uint8>)
+        >(name),
+  );
+
+  /// `LiteRtCompiledModelGetDelegationMetrics(LiteRtCompiledModel,
+  /// LiteRtDelegationMetricsConst*)`, LiteRT 2.4.1.
+  late final int Function(Pointer<Void>, Pointer<Pointer<Void>>)?
+  getDelegationMetrics = _lookupOrNull(
+    'LiteRtCompiledModelGetDelegationMetrics',
+    (name) =>
+        _dylib.lookupFunction<
+          Int32 Function(Pointer<Void>, Pointer<Pointer<Void>>),
+          int Function(Pointer<Void>, Pointer<Pointer<Void>>)
+        >(name),
+  );
+
+  /// `LiteRtGetDelegationMetricsTotalNodeCount(LiteRtDelegationMetricsConst,
+  /// int*)`, LiteRT 2.4.1.
+  late final int Function(Pointer<Void>, Pointer<Int32>)?
+  getDelegationMetricsTotalNodeCount = _lookupOrNull(
+    'LiteRtGetDelegationMetricsTotalNodeCount',
+    _intOut,
+  );
+
+  /// `LiteRtGetNumDelegationMetricsAccelerators(LiteRtDelegationMetricsConst,
+  /// LiteRtParamIndex*)`, LiteRT 2.4.1.
+  late final int Function(Pointer<Void>, Pointer<IntPtr>)?
+  getNumDelegationMetricsAccelerators = _lookupOrNull(
+    'LiteRtGetNumDelegationMetricsAccelerators',
+    (name) =>
+        _dylib.lookupFunction<
+          Int32 Function(Pointer<Void>, Pointer<IntPtr>),
+          int Function(Pointer<Void>, Pointer<IntPtr>)
+        >(name),
+  );
+
+  /// `LiteRtGetDelegationMetricsAccelerator(LiteRtDelegationMetricsConst,
+  /// LiteRtParamIndex, LiteRtAcceleratorDelegationMetricsConst*)`, LiteRT
+  /// 2.4.1.
+  late final int Function(Pointer<Void>, int, Pointer<Pointer<Void>>)?
+  getDelegationMetricsAccelerator = _lookupOrNull(
+    'LiteRtGetDelegationMetricsAccelerator',
+    (name) =>
+        _dylib.lookupFunction<
+          Int32 Function(Pointer<Void>, IntPtr, Pointer<Pointer<Void>>),
+          int Function(Pointer<Void>, int, Pointer<Pointer<Void>>)
+        >(name),
+  );
+
+  /// `LiteRtGetAcceleratorDelegationMetricsName(
+  /// LiteRtAcceleratorDelegationMetricsConst, const char**)`, LiteRT 2.4.1.
+  late final int Function(Pointer<Void>, Pointer<Pointer<Utf8>>)?
+  getAcceleratorDelegationMetricsName = _lookupOrNull(
+    'LiteRtGetAcceleratorDelegationMetricsName',
+    (name) =>
+        _dylib.lookupFunction<
+          Int32 Function(Pointer<Void>, Pointer<Pointer<Utf8>>),
+          int Function(Pointer<Void>, Pointer<Pointer<Utf8>>)
+        >(name),
+  );
+
+  /// `LiteRtGetAcceleratorDelegationMetricsHardwareType(
+  /// LiteRtAcceleratorDelegationMetricsConst, LiteRtHwAcceleratorSet*)`,
+  /// LiteRT 2.4.1.
+  late final int Function(Pointer<Void>, Pointer<Int32>)?
+  getAcceleratorDelegationMetricsHardwareType = _lookupOrNull(
+    'LiteRtGetAcceleratorDelegationMetricsHardwareType',
+    _intOut,
+  );
+
+  /// `LiteRtGetAcceleratorDelegationMetricsDelegatedNodeCount(
+  /// LiteRtAcceleratorDelegationMetricsConst, int*)`, LiteRT 2.4.1.
+  late final int Function(Pointer<Void>, Pointer<Int32>)?
+  getAcceleratorDelegationMetricsDelegatedNodeCount = _lookupOrNull(
+    'LiteRtGetAcceleratorDelegationMetricsDelegatedNodeCount',
+    _intOut,
+  );
+
+  /// `LiteRtGetAcceleratorDelegationMetricsPartitionCount(
+  /// LiteRtAcceleratorDelegationMetricsConst, int*)`, LiteRT 2.4.1.
+  late final int Function(Pointer<Void>, Pointer<Int32>)?
+  getAcceleratorDelegationMetricsPartitionCount = _lookupOrNull(
+    'LiteRtGetAcceleratorDelegationMetricsPartitionCount',
+    _intOut,
+  );
+
+  /// `LiteRtCompiledModelRegisterTensorBuffer(LiteRtCompiledModel,
+  /// LiteRtTensorBuffer)`, LiteRT 2.4.1.
+  late final int Function(Pointer<Void>, Pointer<Void>)? registerTensorBuffer =
+      _lookupOrNull('LiteRtCompiledModelRegisterTensorBuffer', _twoHandles);
+
+  /// `LiteRtCompiledModelUnregisterTensorBuffer(LiteRtCompiledModel,
+  /// LiteRtTensorBuffer)`, LiteRT 2.4.1.
+  late final int Function(Pointer<Void>, Pointer<Void>)?
+  unregisterTensorBuffer = _lookupOrNull(
+    'LiteRtCompiledModelUnregisterTensorBuffer',
+    _twoHandles,
+  );
+
+  /// `LiteRtGetRuntimeAbiVersion(const char**)`, `litert_environment.h`:
+  /// "This API was added in version 1.3.0." Null when the runtime does not
+  /// export it.
+  late final int Function(Pointer<Pointer<Utf8>>)? getRuntimeAbiVersion =
+      _lookupOrNull(
+        'LiteRtGetRuntimeAbiVersion',
+        (name) =>
+            _dylib.lookupFunction<
+              Int32 Function(Pointer<Pointer<Utf8>>),
+              int Function(Pointer<Pointer<Utf8>>)
+            >(name),
+      );
+
+  T? _lookupOrNull<T>(String name, T Function(String name) bind) =>
+      _dylib.providesSymbol(name) ? bind(name) : null;
+
+  int Function(Pointer<Void>, Pointer<Int32>) _intOut(String name) =>
+      _dylib.lookupFunction<
+        Int32 Function(Pointer<Void>, Pointer<Int32>),
+        int Function(Pointer<Void>, Pointer<Int32>)
+      >(name);
+
+  int Function(Pointer<Void>, Pointer<Void>) _twoHandles(String name) =>
+      _dylib.lookupFunction<
+        Int32 Function(Pointer<Void>, Pointer<Void>),
+        int Function(Pointer<Void>, Pointer<Void>)
+      >(name);
 }
 
 final litert = LiteRtBindings(litertDynamicLibrary);

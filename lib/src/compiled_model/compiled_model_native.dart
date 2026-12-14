@@ -25,9 +25,11 @@ import 'package:ffi/ffi.dart';
 import '../bindings/android_runtime_shim.dart';
 import '../bindings/litert_ffi.dart';
 import '../bindings/litert_loader.dart';
+import '../tensor_type.dart';
 import '../util/async_lock.dart';
 import 'compiled_model_types.dart';
 import 'litert_status.dart';
+import 'typed_tensor_data.dart';
 
 export 'compiled_model_types.dart';
 
@@ -38,7 +40,6 @@ const int _kLiteRtStatusErrorUnsupportedRuntimeVersion = 4000;
 const int _kLiteRtHwAcceleratorCpu = 1;
 const int _kLiteRtHwAcceleratorGpu = 2;
 const int _kLiteRtHwAcceleratorNpu = 4;
-const int _kLiteRtElementTypeFloat32 = 1;
 const int _kLiteRtTensorBufferLockModeRead = 0;
 const int _kLiteRtTensorBufferLockModeWrite = 1;
 const int _kLiteRtAnySize = 16;
@@ -69,6 +70,11 @@ class CompiledModel {
     this._requestedConfig,
     this._didFallback,
     this._gpuOptionsIdentifier,
+    this._cpuOptionsIdentifier,
+    this._inputTensorTypes,
+    this._outputTensorTypes,
+    this._inputShapes,
+    this._outputShapes,
   ) : _inputCount = _inputByteSizes.length,
       _outputCount = _outputByteSizes.length;
 
@@ -91,6 +97,11 @@ class CompiledModel {
   final CompiledModelConfig? _requestedConfig;
   final bool _didFallback;
   final Pointer<Utf8>? _gpuOptionsIdentifier;
+  final Pointer<Utf8>? _cpuOptionsIdentifier;
+  final List<TensorType> _inputTensorTypes;
+  final List<TensorType> _outputTensorTypes;
+  final List<List<int>> _inputShapes;
+  final List<List<int>> _outputShapes;
   final int _inputCount;
   final int _outputCount;
 
@@ -117,6 +128,27 @@ class CompiledModel {
 
   /// Byte size of each output tensor's managed buffer, index-aligned with [run]'s result.
   List<int> get outputByteSizes => List.unmodifiable(_outputByteSizes);
+
+  /// Element type of each input tensor, index-aligned with [run].
+  ///
+  /// The LiteRT `LiteRtElementType` of each input (`LiteRtRankedTensorType
+  /// .element_type`, LiteRT 2.4.1 `litert/c/litert_model_types.h`), whose
+  /// values are the TensorFlow Lite types [TensorType] mirrors. [run],
+  /// [runAsync], [writeInput] and [readOutput] need [TensorType.float32]
+  /// tensors; [runTyped] takes every fixed-size type.
+  List<TensorType> get inputTensorTypes => _inputTensorTypes;
+
+  /// Element type of each output tensor, index-aligned with [run]'s result.
+  /// See [inputTensorTypes].
+  List<TensorType> get outputTensorTypes => _outputTensorTypes;
+
+  /// Shape of each input tensor (`LiteRtLayout.dimensions`, after the
+  /// compiled model's own layout for it), index-aligned with [run].
+  List<List<int>> get inputShapes => _inputShapes;
+
+  /// Shape of each output tensor (`LiteRtLayout.dimensions`), index-aligned
+  /// with [run]'s result.
+  List<List<int>> get outputShapes => _outputShapes;
 
   /// Tensor buffer allocation mode used by this model.
   TensorBufferMode get tensorBufferMode => _tensorBufferMode;
@@ -190,6 +222,267 @@ class CompiledModel {
     }
   }
 
+  /// Whether the whole graph runs on non-CPU accelerators, with no CPU
+  /// execution at all.
+  ///
+  /// Mirrors C++ `CompiledModel::IsNonCpuFullyAccelerated()` and
+  /// `LiteRtCompiledModelIsNonCpuFullyAccelerated` (LiteRT 2.4.1
+  /// `litert/c/litert_compiled_model.h`): "Returns true if the model is fully
+  /// accelerated on non-CPU accelerators (e.g. 100% delegated on GPU or NPU
+  /// with zero CPU execution)." Unlike [isFullyAccelerated], a `{cpu}` or
+  /// CPU fallback model is never fully accelerated here.
+  ///
+  /// Like [isFullyAccelerated] it reports false rather than throwing when
+  /// the runtime returns an error. Throws [UnsupportedError] when the loaded
+  /// LiteRT runtime predates 2.4.1 (for example the Play services runtime on
+  /// Android).
+  bool get isNonCpuFullyAccelerated {
+    _ensureOpen();
+    final fn = _require(
+      _rt.isNonCpuFullyAccelerated,
+      'isNonCpuFullyAccelerated',
+    );
+    final out = calloc<Uint8>();
+    try {
+      if (fn(_compiledModel, out) != _kLiteRtStatusOk) return false;
+      return out.value != 0;
+    } finally {
+      calloc.free(out);
+    }
+  }
+
+  /// Duration of the last inference in nanoseconds, or -1 when no inference
+  /// has run yet or the last one failed.
+  ///
+  /// Mirrors C++ `CompiledModel::LastInferenceDurationNanoseconds()` and
+  /// `LiteRtGetCompiledModelLastInferenceDuration` (LiteRT 2.4.1): "Returns
+  /// the duration of the last native inference in nanoseconds. If no
+  /// inference has been executed yet, or if the last inference failed,
+  /// *duration_nanoseconds will be set to -1." The time is measured inside
+  /// the native run, so it excludes the input copies of [run] and the isolate
+  /// hop of [runAsync].
+  ///
+  /// Throws [UnsupportedError] when the loaded LiteRT runtime predates 2.4.1.
+  int get lastInferenceDurationNanoseconds {
+    _ensureOpen();
+    final fn = _require(
+      _rt.getCompiledModelLastInferenceDuration,
+      'lastInferenceDurationNanoseconds',
+    );
+    final out = calloc<Int64>();
+    try {
+      _check(
+        'LiteRtGetCompiledModelLastInferenceDuration',
+        fn(_compiledModel, out),
+      );
+      return out.value;
+    } finally {
+      calloc.free(out);
+    }
+  }
+
+  /// How many operations of the graph each accelerator took.
+  ///
+  /// Mirrors C++ `CompiledModel::GetDelegationMetrics()` and
+  /// `LiteRtCompiledModelGetDelegationMetrics` with its getters (LiteRT
+  /// 2.4.1): "delegation metrics (total node count and per-accelerator
+  /// delegated node counts and partition counts) for the compiled model."
+  /// The result is a copy, valid after [close].
+  ///
+  /// Unlike [isFullyAccelerated] this says how much of a partially delegated
+  /// graph went where. Throws [UnsupportedError] when the loaded LiteRT
+  /// runtime predates 2.4.1.
+  DelegationMetrics get delegationMetrics {
+    _ensureOpen();
+    final rt = _rt;
+    final get = _require(rt.getDelegationMetrics, 'delegationMetrics');
+    final totalNodes = _require(
+      rt.getDelegationMetricsTotalNodeCount,
+      'delegationMetrics',
+    );
+    final count = _require(
+      rt.getNumDelegationMetricsAccelerators,
+      'delegationMetrics',
+    );
+    final at = _require(
+      rt.getDelegationMetricsAccelerator,
+      'delegationMetrics',
+    );
+    final name = _require(
+      rt.getAcceleratorDelegationMetricsName,
+      'delegationMetrics',
+    );
+    final hardware = _require(
+      rt.getAcceleratorDelegationMetricsHardwareType,
+      'delegationMetrics',
+    );
+    final delegated = _require(
+      rt.getAcceleratorDelegationMetricsDelegatedNodeCount,
+      'delegationMetrics',
+    );
+    final partitions = _require(
+      rt.getAcceleratorDelegationMetricsPartitionCount,
+      'delegationMetrics',
+    );
+    final handle = calloc<Pointer<Void>>();
+    final intOut = calloc<Int32>();
+    final sizeOut = calloc<IntPtr>();
+    final nameOut = calloc<Pointer<Utf8>>();
+    try {
+      _check(
+        'LiteRtCompiledModelGetDelegationMetrics',
+        get(_compiledModel, handle),
+      );
+      final metrics = handle.value;
+      _check(
+        'LiteRtGetDelegationMetricsTotalNodeCount',
+        totalNodes(metrics, intOut),
+      );
+      final totalNodeCount = intOut.value;
+      _check(
+        'LiteRtGetNumDelegationMetricsAccelerators',
+        count(metrics, sizeOut),
+      );
+      final accelerators = <AcceleratorDelegationMetrics>[];
+      for (var i = 0; i < sizeOut.value; i++) {
+        _check('LiteRtGetDelegationMetricsAccelerator', at(metrics, i, handle));
+        final accelerator = handle.value;
+        _check(
+          'LiteRtGetAcceleratorDelegationMetricsName',
+          name(accelerator, nameOut),
+        );
+        // CompiledModel owns the string; copy it before returning.
+        final acceleratorName = nameOut.value == nullptr
+            ? ''
+            : nameOut.value.toDartString();
+        _check(
+          'LiteRtGetAcceleratorDelegationMetricsHardwareType',
+          hardware(accelerator, intOut),
+        );
+        final hardwareType = _acceleratorsFromMask(intOut.value);
+        _check(
+          'LiteRtGetAcceleratorDelegationMetricsDelegatedNodeCount',
+          delegated(accelerator, intOut),
+        );
+        final delegatedNodeCount = intOut.value;
+        _check(
+          'LiteRtGetAcceleratorDelegationMetricsPartitionCount',
+          partitions(accelerator, intOut),
+        );
+        accelerators.add(
+          AcceleratorDelegationMetrics(
+            acceleratorName: acceleratorName,
+            hardwareType: hardwareType,
+            delegatedNodeCount: delegatedNodeCount,
+            partitionCount: intOut.value,
+          ),
+        );
+      }
+      return DelegationMetrics(
+        totalNodeCount: totalNodeCount,
+        accelerators: List.unmodifiable(accelerators),
+      );
+    } finally {
+      calloc.free(handle);
+      calloc.free(intOut);
+      calloc.free(sizeOut);
+      calloc.free(nameOut);
+    }
+  }
+
+  /// Registers input [index]'s tensor buffer with the NPU right away.
+  ///
+  /// Mirrors C++ `CompiledModel::RegisterBuffer` and
+  /// `LiteRtCompiledModelRegisterTensorBuffer` (LiteRT 2.4.1): "Registers a
+  /// tensor buffer with the NPU (Dispatch API) of the compiled model right
+  /// away, so that runs reuse the registration whichever tensors the buffer
+  /// is bound to. Registrations are counted. Other accelerators ignore them,
+  /// and a buffer that the NPU fails to register is registered when it is
+  /// bound instead." Here the buffers are the model's own I/O buffers, so
+  /// the call moves the NPU registration cost from the first run to now.
+  ///
+  /// "This function must not be called concurrently with other functions on
+  /// the same `compiled_model`": it throws [StateError] while an async
+  /// dispatch is in flight. Throws [UnsupportedError] when the loaded LiteRT
+  /// runtime predates 2.4.1.
+  void registerInputBuffer(int index) =>
+      _registration(index, input: true, register: true);
+
+  /// Releases a registration made by [registerInputBuffer].
+  ///
+  /// Mirrors C++ `CompiledModel::UnregisterBuffer` and
+  /// `LiteRtCompiledModelUnregisterTensorBuffer` (LiteRT 2.4.1): "Once the
+  /// buffer has been unregistered as many times as it was registered, it is
+  /// unregistered from the NPU right away, or once it is no longer bound to
+  /// an I/O tensor". Succeeds "even if the buffer is not registered".
+  void unregisterInputBuffer(int index) =>
+      _registration(index, input: true, register: false);
+
+  /// [registerInputBuffer] for output [index]'s tensor buffer.
+  void registerOutputBuffer(int index) =>
+      _registration(index, input: false, register: true);
+
+  /// [unregisterInputBuffer] for output [index]'s tensor buffer.
+  void unregisterOutputBuffer(int index) =>
+      _registration(index, input: false, register: false);
+
+  void _registration(int index, {required bool input, required bool register}) {
+    final method =
+        '${register ? 'register' : 'unregister'}'
+        '${input ? 'Input' : 'Output'}Buffer';
+    _ensureOpen();
+    _ensureNoAsyncDispatch(method);
+    final fn = _require(
+      register ? _rt.registerTensorBuffer : _rt.unregisterTensorBuffer,
+      method,
+    );
+    RangeError.checkValidIndex(
+      index,
+      this,
+      'index',
+      input ? _inputCount : _outputCount,
+    );
+    final buffer = input ? _inputBuffers[index] : _outputBuffers[index];
+    _check(
+      register
+          ? 'LiteRtCompiledModelRegisterTensorBuffer'
+          : 'LiteRtCompiledModelUnregisterTensorBuffer',
+      fn(_compiledModel, buffer),
+    );
+  }
+
+  /// ABI version of the loaded LiteRT runtime, such as `"2.4.1"`.
+  ///
+  /// Mirrors `LiteRtGetRuntimeAbiVersion` (LiteRT 2.4.1
+  /// `litert/c/litert_environment.h`): "Returns the ABI version of the
+  /// LiteRT runtime. This API was added in version 1.3.0." Loads the runtime
+  /// if needed. Throws [UnsupportedError] when the runtime does not export
+  /// it (for example the Play services runtime on Android).
+  static String get runtimeAbiVersion {
+    final fn = litert.getRuntimeAbiVersion;
+    if (fn == null) {
+      throw UnsupportedError(
+        'CompiledModel.runtimeAbiVersion needs a LiteRT runtime that exports '
+        'LiteRtGetRuntimeAbiVersion; the loaded runtime does not.',
+      );
+    }
+    final out = calloc<Pointer<Utf8>>();
+    try {
+      _check('LiteRtGetRuntimeAbiVersion', fn(out));
+      return out.value == nullptr ? '' : out.value.toDartString();
+    } finally {
+      calloc.free(out);
+    }
+  }
+
+  static T _require<T extends Object>(T? fn, String member) {
+    if (fn != null) return fn;
+    throw UnsupportedError(
+      'CompiledModel.$member needs LiteRT 2.4.1 or later; the loaded LiteRT '
+      'runtime does not export it.',
+    );
+  }
+
   /// Creates a compiled model from a model file.
   ///
   /// [precision] defaults to [Precision.fp32]. Measured across the 29 published
@@ -242,6 +535,8 @@ class CompiledModel {
         gpuCache: config.gpuCache,
         gpuStorageType: config.gpuStorageType,
         gpuBackend: config.gpuBackend,
+        cpuOptions: config.cpuOptions,
+        gpuOptions: config.gpuOptions,
         createModel: (rt, environment) =>
             _createModelFromFile(rt, environment, path),
       ),
@@ -308,6 +603,8 @@ class CompiledModel {
         gpuCache: config.gpuCache,
         gpuStorageType: config.gpuStorageType,
         gpuBackend: config.gpuBackend,
+        cpuOptions: config.cpuOptions,
+        gpuOptions: config.gpuOptions,
         createModel: (rt, environment) =>
             _createModelFromBuffer(rt, environment, bytes),
       ),
@@ -439,7 +736,18 @@ class CompiledModel {
       );
       final gpuCache = config.gpuCache;
       if (gpuCache != null) prepareGpuCompilationCache(gpuCache);
+      final gpuOptions = config.gpuOptions;
+      if (gpuOptions != null) {
+        buildGpuOptionsPayload(
+          precision: config.precision,
+          options: gpuOptions,
+        );
+      }
     }
+    // CPU options also apply to the CPU fallback, so check them whatever the
+    // primary set.
+    final cpuOptions = config.cpuOptions;
+    if (cpuOptions != null) buildCpuOptionsPayload(cpuOptions);
     try {
       return compile(primary, false);
     } catch (error) {
@@ -458,11 +766,14 @@ class CompiledModel {
   /// app loading N models paid that cost N times. LiteRT environments are
   /// designed to be shared across many compiled models, so we create them
   /// lazily per isolate and reuse them. The normal environment uses LiteRT's
-  /// default registrations; the Android NPU environment supplies the vendor
-  /// compiler/dispatch paths; and the Apple NPU environment has deterministic
-  /// Core ML-before-XNNPACK ordering. They intentionally live for the
-  /// isolate's lifetime.
+  /// default registrations; the Android OpenGL environment keeps OpenGL ES
+  /// separate from OpenCL on Android (see
+  /// [usesDedicatedAndroidOpenGlEnvironment]); the Android NPU environment
+  /// supplies the vendor compiler/dispatch paths; and the Apple NPU environment
+  /// has deterministic Core ML-before-XNNPACK ordering. They intentionally live
+  /// for the isolate's lifetime.
   static Pointer<Void>? _sharedEnvironment;
+  static Pointer<Void>? _sharedAndroidOpenGlEnvironment;
   static Pointer<Void>? _sharedAndroidNpuEnvironment;
   static Pointer<Void>? _sharedAppleNpuEnvironment;
   static bool _appleCoreMlNpuRegistered = false;
@@ -478,6 +789,7 @@ class CompiledModel {
   _sharedEnvironmentOf(
     LiteRtBindings rt, {
     required Set<Accelerator> accelerators,
+    GpuBackend gpuBackend = GpuBackend.auto,
   }) {
     final requestsNpu = accelerators.contains(Accelerator.npu);
     if (Platform.isAndroid && requestsNpu) {
@@ -518,6 +830,18 @@ class CompiledModel {
 
     final isAppleNpu = (Platform.isIOS || Platform.isMacOS) && requestsNpu;
     if (!isAppleNpu) {
+      if (usesDedicatedAndroidOpenGlEnvironment(
+        accelerators: accelerators,
+        gpuBackend: gpuBackend,
+        isAndroid: Platform.isAndroid,
+      )) {
+        return (
+          environment: _sharedAndroidOpenGlEnvironment ??= _createEnvironment(
+            rt,
+          ),
+          accelerators: accelerators,
+        );
+      }
       return (
         environment: _sharedEnvironment ??= _createEnvironment(rt),
         accelerators: accelerators,
@@ -594,6 +918,8 @@ class CompiledModel {
     GpuCompilationCache? gpuCache,
     GpuStorageType gpuStorageType = GpuStorageType.auto,
     GpuBackend gpuBackend = GpuBackend.auto,
+    CpuOptions? cpuOptions,
+    GpuOptions? gpuOptions,
     bool didFallback = false,
     required _ModelSource Function(LiteRtBindings rt, Pointer<Void> environment)
     createModel,
@@ -613,6 +939,7 @@ class CompiledModel {
     Pointer<Pointer<Void>>? inputBuffers;
     Pointer<Pointer<Void>>? outputBuffers;
     Pointer<Utf8>? gpuOptionsIdentifier;
+    Pointer<Utf8>? cpuOptionsIdentifier;
     var createdInputBuffers = 0;
     var createdOutputBuffers = 0;
     final inputHostMemory = <_HostMemoryAllocation?>[];
@@ -623,6 +950,7 @@ class CompiledModel {
       final resolved = _sharedEnvironmentOf(
         rt,
         accelerators: effectiveAccelerators,
+        gpuBackend: gpuBackend,
       );
       environment = resolved.environment;
       if (resolved.accelerators.length != effectiveAccelerators.length) {
@@ -638,7 +966,13 @@ class CompiledModel {
           cache: gpuCache,
           storageType: gpuStorageType,
           backend: gpuBackend,
+          options: gpuOptions,
         );
+      }
+      if (cpuOptions != null) {
+        // Like Kotlin, CPU options are sent whatever the accelerator set: the
+        // CPU accelerator also runs the ops a GPU or NPU leaves behind.
+        cpuOptionsIdentifier = _addCpuOptions(rt, options, cpuOptions);
       }
       final source = createModel(rt, environment);
       model = source.model;
@@ -668,6 +1002,7 @@ class CompiledModel {
 
       inputBuffers = calloc<Pointer<Void>>(inputCount);
       final inputByteSizes = <int>[];
+      final inputInfos = <_TensorInfo>[];
       for (var i = 0; i < inputCount; i++) {
         final buffer = _createInputBuffer(
           rt,
@@ -676,6 +1011,7 @@ class CompiledModel {
           signature,
           i,
           inputByteSizes,
+          inputInfos,
           tensorBufferMode,
           inputHostMemory,
           hostMemoryAllocations,
@@ -686,6 +1022,7 @@ class CompiledModel {
 
       outputBuffers = calloc<Pointer<Void>>(outputCount);
       final outputByteSizes = <int>[];
+      final outputInfos = <_TensorInfo>[];
       final outputLayouts = calloc<Uint8>(
         outputCount * kLiteRtLayoutByteSize,
       ).cast<LiteRtLayout>();
@@ -710,6 +1047,7 @@ class CompiledModel {
             (outputLayouts.cast<Uint8>() + i * kLiteRtLayoutByteSize)
                 .cast<LiteRtLayout>(),
             outputByteSizes,
+            outputInfos,
             tensorBufferMode,
             outputHostMemory,
             hostMemoryAllocations,
@@ -742,6 +1080,11 @@ class CompiledModel {
         didFallback ||
             !_sameAcceleratorSet(requestedAccelerators, effectiveAccelerators),
         gpuOptionsIdentifier,
+        cpuOptionsIdentifier,
+        List.unmodifiable(inputInfos.map((info) => info.type)),
+        List.unmodifiable(outputInfos.map((info) => info.type)),
+        List.unmodifiable(inputInfos.map((info) => info.shape)),
+        List.unmodifiable(outputInfos.map((info) => info.shape)),
       );
     } catch (_) {
       _releaseNative(
@@ -756,6 +1099,7 @@ class CompiledModel {
         options: options,
         environment: environment,
         gpuOptionsIdentifier: gpuOptionsIdentifier,
+        cpuOptionsIdentifier: cpuOptionsIdentifier,
         hostMemoryAllocations: hostMemoryAllocations,
       );
       rethrow;
@@ -768,6 +1112,7 @@ class CompiledModel {
   /// isolate is running the model against the same native I/O buffers.
   List<Float32List> run(List<Float32List> inputs) {
     _ensureOpen();
+    _ensureAllFloat32('run');
     _ensureNoAsyncDispatch('run');
     if (inputs.length != _inputCount) {
       throw ArgumentError.value(
@@ -822,6 +1167,7 @@ class CompiledModel {
   /// unvalidated, prefer [run] there until it is.
   Future<List<Float32List>> runAsync(List<Float32List> inputs) async {
     _ensureOpen();
+    _ensureAllFloat32('runAsync');
     if (inputs.length != _inputCount) {
       throw ArgumentError.value(
         inputs.length,
@@ -845,6 +1191,120 @@ class CompiledModel {
     });
   }
 
+  /// Runs inference with inputs and outputs of any fixed-size element type.
+  ///
+  /// Each input is the typed list for its [inputTensorTypes] entry, and each
+  /// output comes back the same way, as a new copy:
+  ///
+  /// | Element type | Dart list |
+  /// | --- | --- |
+  /// | float32 | [Float32List] |
+  /// | float64 | [Float64List] |
+  /// | int8 | [Int8List] |
+  /// | uint8, bool (0 or 1) | [Uint8List] |
+  /// | int16 | [Int16List] |
+  /// | uint16 | [Uint16List] |
+  /// | float16, bfloat16 | [Uint16List] of the raw bits |
+  /// | int32 | [Int32List] |
+  /// | uint32 | [Uint32List] |
+  /// | int64 | [Int64List] |
+  /// | uint64 | [Uint64List] |
+  /// | complex64 | [Float32List], real and imaginary parts interleaved |
+  /// | complex128 | [Float64List], interleaved the same way |
+  /// | int4, uint4, int2, float8e4m3fn, float8e5m2 | [Uint8List] of the packed bytes |
+  ///
+  /// This mirrors LiteRT's typed `TensorBuffer` reads and writes (C++
+  /// `TensorBuffer::Write<T>` / `Read<T>`, Kotlin `TensorBuffer.writeFloat`,
+  /// `writeInt`, `writeInt8`, `writeInt16`, `writeLong`, `writeBoolean` and
+  /// their `read` forms, LiteRT 2.4.1): the bytes are copied as they are,
+  /// with no conversion. Each list must hold exactly the tensor's byte size
+  /// ([inputByteSizes]); the wrong list type or length throws
+  /// [ArgumentError]. A model with only float32 tensors can use [run] too.
+  ///
+  /// Throws [StateError] while an async dispatch is in flight.
+  List<TypedData> runTyped(List<TypedData> inputs) {
+    _ensureOpen();
+    _ensureNoAsyncDispatch('runTyped');
+    _checkTypedInputs(inputs);
+    for (var i = 0; i < _inputCount; i++) {
+      _writeInputBytes(i, typedDataBytes(inputs[i]));
+    }
+    _dispatch();
+    return List<TypedData>.generate(_outputCount, _readOutputTyped);
+  }
+
+  /// [runTyped] without blocking the calling isolate, queued like [runAsync].
+  ///
+  /// [inputs] are copied into the model's buffers when this call's turn in
+  /// the queue arrives; do not mutate them until the returned future
+  /// completes.
+  Future<List<TypedData>> runTypedAsync(List<TypedData> inputs) async {
+    _ensureOpen();
+    _checkTypedInputs(inputs);
+    return _runAsyncLock.run(() async {
+      _ensureOpen();
+      _ensureNoAsyncDispatch('runTypedAsync');
+      for (var i = 0; i < _inputCount; i++) {
+        _writeInputBytes(i, typedDataBytes(inputs[i]));
+      }
+      await _dispatchAsync();
+      return List<TypedData>.generate(_outputCount, _readOutputTyped);
+    });
+  }
+
+  void _checkTypedInputs(List<TypedData> inputs) {
+    if (inputs.length != _inputCount) {
+      throw ArgumentError.value(
+        inputs.length,
+        'inputs.length',
+        'Expected $_inputCount input tensors.',
+      );
+    }
+    for (var i = 0; i < _inputCount; i++) {
+      checkTypedInput(
+        _inputTensorTypes[i],
+        _inputByteSizes[i],
+        inputs[i],
+        'inputs[$i]',
+      );
+    }
+  }
+
+  void _writeInputBytes(int index, Uint8List input) {
+    final hostMemory = _inputHostMemory[index];
+    if (hostMemory != null) {
+      hostMemory.asBytes(_inputByteSizes[index]).setAll(0, input);
+      return;
+    }
+    _withLockedBytes(
+      _inputBuffers[index],
+      _inputByteSizes[index],
+      _kLiteRtTensorBufferLockModeWrite,
+      'input',
+      index,
+      (bytes) => bytes.setAll(0, input),
+    );
+  }
+
+  TypedData _readOutputTyped(int index) {
+    final type = _outputTensorTypes[index];
+    final hostMemory = _outputHostMemory[index];
+    if (hostMemory != null) {
+      return typedDataFromBytes(
+        type,
+        hostMemory.asBytes(_outputByteSizes[index]),
+      );
+    }
+    return _withLockedBytes(
+      _outputBuffers[index],
+      _outputByteSizes[index],
+      _kLiteRtTensorBufferLockModeRead,
+      'output',
+      index,
+      (bytes) => typedDataFromBytes(type, bytes),
+    );
+  }
+
   /// Writes input [index] directly into this model's host-memory tensor buffer.
   ///
   /// This is available only when [tensorBufferMode] is
@@ -861,6 +1321,7 @@ class CompiledModel {
     _ensureNoAsyncDispatch('writeInput');
     _ensureHostMemoryMode('writeInput');
     RangeError.checkValidIndex(index, this, 'index', _inputCount);
+    _ensureFloat32('writeInput', 'input', index, _inputTensorTypes[index]);
     final hostMemory = _inputHostMemory[index]!;
     write(hostMemory.asFloat32List(_inputByteSizes[index]));
   }
@@ -901,6 +1362,7 @@ class CompiledModel {
     _ensureNoAsyncDispatch('readOutput');
     _ensureHostMemoryMode('readOutput');
     RangeError.checkValidIndex(index, this, 'index', _outputCount);
+    _ensureFloat32('readOutput', 'output', index, _outputTensorTypes[index]);
     final hostMemory = _outputHostMemory[index]!;
     return read(hostMemory.asFloat32List(_outputByteSizes[index]));
   }
@@ -938,6 +1400,28 @@ class CompiledModel {
     String kind,
     int index,
     R Function(Float32List) fn,
+  ) => _withLockedBytes(
+    buffer,
+    byteSize,
+    lockMode,
+    kind,
+    index,
+    (bytes) => fn(
+      Float32List.view(
+        bytes.buffer,
+        bytes.offsetInBytes,
+        byteSize ~/ sizeOf<Float>(),
+      ),
+    ),
+  );
+
+  R _withLockedBytes<R>(
+    Pointer<Void> buffer,
+    int byteSize,
+    int lockMode,
+    String kind,
+    int index,
+    R Function(Uint8List) fn,
   ) {
     final hostAddress = _lockScratch..value = nullptr;
     var locked = false;
@@ -958,13 +1442,7 @@ class CompiledModel {
         );
       }
       locked = true;
-      final bytes = hostAddress.value.cast<Uint8>().asTypedList(byteSize);
-      final floats = Float32List.view(
-        bytes.buffer,
-        bytes.offsetInBytes,
-        byteSize ~/ sizeOf<Float>(),
-      );
-      return fn(floats);
+      return fn(hostAddress.value.cast<Uint8>().asTypedList(byteSize));
     } finally {
       if (locked) {
         _checkAt(
@@ -1004,6 +1482,7 @@ class CompiledModel {
       options: _options,
       environment: _environment,
       gpuOptionsIdentifier: _gpuOptionsIdentifier,
+      cpuOptionsIdentifier: _cpuOptionsIdentifier,
       hostMemoryAllocations: _hostMemoryAllocations,
     );
     _closed = true;
@@ -1066,6 +1545,23 @@ class CompiledModel {
         'await the pending runAsync/dispatchAsync future first.',
       );
     }
+  }
+
+  void _ensureAllFloat32(String method) {
+    for (var i = 0; i < _inputCount; i++) {
+      _ensureFloat32(method, 'input', i, _inputTensorTypes[i]);
+    }
+    for (var i = 0; i < _outputCount; i++) {
+      _ensureFloat32(method, 'output', i, _outputTensorTypes[i]);
+    }
+  }
+
+  void _ensureFloat32(String method, String kind, int index, TensorType type) {
+    if (type == TensorType.float32) return;
+    throw UnsupportedError(
+      'CompiledModel.$method supports Float32 tensors only; $kind[$index] is '
+      '${type.name}. Use runTyped or runTypedAsync for other element types.',
+    );
   }
 
   void _ensureHostMemoryMode(String method) {
@@ -1177,6 +1673,8 @@ final class _HostMemoryAllocation {
 
   Float32List asFloat32List(int byteSize) =>
       aligned.cast<Float>().asTypedList(byteSize ~/ sizeOf<Float>());
+
+  Uint8List asBytes(int byteSize) => aligned.asTypedList(byteSize);
 
   void free() => calloc.free(raw);
 }
@@ -1325,7 +1823,7 @@ Pointer<Void> _createOptions(LiteRtBindings rt, int acceleratorMask) {
 ///
 /// The keys and values are those LiteRT's parser reads in
 /// `litert/c/options/litert_gpu_options.cc` (`LrtCreateGpuOptionsFromToml`),
-/// identical at the v2.3.0 and v2.3.2 tags, with the enums of
+/// identical at the v2.3.0, v2.3.2 and v2.4.1 tags, with the enums of
 /// `litert/c/litert_common.h`: `precision` is a `LiteRtDelegatePrecision`
 /// (Fp32 = 2), `buffer_storage_type` a `LiteRtDelegateBufferStorageType`
 /// (Buffer = 1) and `backend` a `LiteRtGpuBackend` (OpenCl = 1,
@@ -1338,12 +1836,21 @@ Pointer<Void> _createOptions(LiteRtBindings rt, int acceleratorMask) {
 /// escape LiteRT does not handle: those throw [ArgumentError]. A single quote
 /// is kept as is. A path separator in the key throws [ArgumentError] too:
 /// LiteRT names the cache file after the key inside the directory, so it
-/// would point at a subfolder that does not exist. Exposed for unit tests.
+/// would point at a subfolder that does not exist.
+///
+/// [options] adds the [GpuOptions] fields that are set, each under the key
+/// LiteRT 2.4.1's own encoder writes (`LrtGetOpaqueGpuOptionsData`) and its
+/// parser reads (`LrtCreateGpuOptionsFromToml`): booleans as `true` or
+/// `false`, integers in decimal, enums as their LiteRT value, strings quoted
+/// and string lists as `["a", "b"]`. A string or list element that is empty
+/// or holds a double quote or line break throws [ArgumentError], as does a
+/// negative count. Exposed for unit tests.
 String? buildGpuOptionsPayload({
   required Precision precision,
   GpuCompilationCache? cache,
   GpuStorageType storageType = GpuStorageType.auto,
   GpuBackend backend = GpuBackend.auto,
+  GpuOptions? options,
 }) {
   final lines = <String>[];
   if (precision == Precision.fp32) {
@@ -1371,6 +1878,167 @@ String? buildGpuOptionsPayload({
       ..add('model_cache_key = "${cache.key}"')
       ..add('serialize_program_cache = ${cache.programCache}');
   }
+  if (options != null) lines.addAll(_gpuOptionLines(options));
+  if (lines.isEmpty) return null;
+  return '${lines.join('\n')}\n';
+}
+
+List<String> _gpuOptionLines(GpuOptions o) {
+  final lines = <String>[];
+  void flag(String key, bool? value) {
+    if (value != null) lines.add('$key = $value');
+  }
+
+  void count(String key, String name, int? value) {
+    if (value == null) return;
+    if (value < 0) {
+      throw ArgumentError.value(
+        value,
+        'GpuOptions.$name',
+        'must not be negative',
+      );
+    }
+    lines.add('$key = $value');
+  }
+
+  void integer(String key, int? value) {
+    if (value != null) lines.add('$key = $value');
+  }
+
+  void text(String key, String name, String? value) {
+    if (value == null) return;
+    _checkPayloadString('GpuOptions.$name', value);
+    lines.add('$key = "$value"');
+  }
+
+  void list(String key, String name, List<String>? values) {
+    if (values == null) return;
+    for (var i = 0; i < values.length; i++) {
+      _checkPayloadString('GpuOptions.$name[$i]', values[i]);
+    }
+    lines.add('$key = [${values.map((v) => '"$v"').join(', ')}]');
+  }
+
+  // In the order of LiteRT 2.4.1's encoder, LrtGetOpaqueGpuOptionsData.
+  flag('enable_constant_tensors_sharing', o.constantTensorSharing);
+  flag('enable_infinite_float_capping', o.infiniteFloatCapping);
+  flag('benchmark_mode', o.benchmarkMode);
+  flag('allow_src_quantized_fc_conv_ops', o.allowSrcQuantizedFcConvOps);
+  flag('hint_waiting_for_completion', o.hintWaitingForCompletion);
+  count('kernel_batch_size', 'kernelBatchSize', o.kernelBatchSize);
+  flag('prefer_texture_weights', o.preferTextureWeights);
+  flag('serialize_external_tensors', o.serializeExternalTensors);
+  flag('external_tensors_mode', o.externalTensorsMode);
+  list(
+    'external_tensor_patterns',
+    'externalTensorPatterns',
+    o.externalTensorPatterns,
+  );
+  final priority = o.priority;
+  if (priority != null) {
+    // LiteRtGpuPriority: Low = 1, Normal = 2, High = 3.
+    lines.add('priority = ${priority.index + 1}');
+  }
+  flag('madvise_original_shared_tensors', o.madviseOriginalSharedTensors);
+  count(
+    'num_steps_of_command_buffer_preparations',
+    'numStepsOfCommandBufferPreparations',
+    o.numStepsOfCommandBufferPreparations,
+  );
+  flag('use_metal_argument_buffers', o.useMetalArgumentBuffers);
+  flag('enable_metal_residency_set', o.enableMetalResidencySet);
+  final waitType = o.waitType;
+  if (waitType != null) {
+    // LiteRtGpuWaitType: Passive = 1, Active = 2, DoNotWait = 3.
+    lines.add('wait_type = ${waitType.index + 1}');
+  }
+  text(
+    'preferred_device_substr',
+    'preferredDeviceSubstr',
+    o.preferredDeviceSubstr,
+  );
+  flag(
+    'hint_fully_delegated_to_single_delegate',
+    o.hintFullyDelegatedToSingleDelegate,
+  );
+  count('num_threads_to_upload', 'numThreadsToUpload', o.numThreadsToUpload);
+  count('num_threads_to_compile', 'numThreadsToCompile', o.numThreadsToCompile);
+  flag('convert_weights_on_gpu', o.convertWeightsOnGpu);
+  flag(
+    'wait_for_weights_conversion_complete',
+    o.waitForWeightsConversionComplete,
+  );
+  flag('disable_shader_optimization', o.disableShaderOptimization);
+  flag('cache_only_compiled_programs', o.cacheCompiledProgramsOnly);
+  list(
+    'buffer_storage_tensor_patterns',
+    'bufferStorageTensorPatterns',
+    o.bufferStorageTensorPatterns,
+  );
+  flag('use_ir_model', o.useIrModel);
+  flag('enable_fast_tuning', o.enableFastTuning);
+  flag('enable_op_profiling', o.enableOpProfiling);
+  flag(
+    'enable_op_profiling_detailed_report',
+    o.enableOpProfilingDetailedReport,
+  );
+  flag('debug_delegate_partition', o.debugDelegatePartition);
+  integer('debug_first_delegate_node_index', o.debugFirstDelegateNodeIndex);
+  integer('debug_last_delegate_node_index', o.debugLastDelegateNodeIndex);
+  return lines;
+}
+
+/// Builds the TOML-style `cpu_options` payload LiteRT's CPU accelerator
+/// parses, or null when [options] sets nothing.
+///
+/// The keys and values are those of LiteRT 2.4.1's encoder
+/// (`LrtGetOpaqueCpuOptionsData`, `litert/c/options/litert_cpu_options.cc`),
+/// which its parser (`ParseLiteRtCpuOptions`,
+/// `litert/runtime/litert_cpu_options.cc`) reads: `kernel_mode` as
+/// `"delegate"`, `"builtin"` or `"reference"`, `enable_ynnpack`,
+/// `num_threads`, `flags`, `hint_fully_delegated_to_single_delegate` and
+/// `weight_cache_file_path`. A negative thread count, flags outside 32 bits
+/// unsigned, and an empty path or one holding a double quote or line break
+/// throw [ArgumentError]. Exposed for unit tests.
+String? buildCpuOptionsPayload(CpuOptions options) {
+  final lines = <String>[];
+  final kernelMode = options.kernelMode;
+  if (kernelMode != null) {
+    lines.add('kernel_mode = "${kernelMode.name}"');
+  }
+  final enableYnnpack = options.enableYnnpack;
+  if (enableYnnpack != null) lines.add('enable_ynnpack = $enableYnnpack');
+  final numThreads = options.numThreads;
+  if (numThreads != null) {
+    if (numThreads < 0) {
+      throw ArgumentError.value(
+        numThreads,
+        'CpuOptions.numThreads',
+        'must not be negative',
+      );
+    }
+    lines.add('num_threads = $numThreads');
+  }
+  final flags = options.xnnPackFlags;
+  if (flags != null) {
+    if (flags < 0 || flags > 0xFFFFFFFF) {
+      throw ArgumentError.value(
+        flags,
+        'CpuOptions.xnnPackFlags',
+        'must fit in 32 bits unsigned',
+      );
+    }
+    lines.add('flags = $flags');
+  }
+  final hint = options.hintFullyDelegatedToSingleDelegate;
+  if (hint != null) {
+    lines.add('hint_fully_delegated_to_single_delegate = $hint');
+  }
+  final path = options.xnnPackWeightCachePath;
+  if (path != null) {
+    _checkPayloadString('CpuOptions.xnnPackWeightCachePath', path);
+    lines.add('weight_cache_file_path = "$path"');
+  }
   if (lines.isEmpty) return null;
   return '${lines.join('\n')}\n';
 }
@@ -1382,8 +2050,9 @@ String? buildGpuOptionsPayload({
 /// reads LiteRT's `backend` option; the bundled Metal and WebGPU accelerators
 /// run their one API and ignore it, so the request would have no effect. A
 /// desktop app that supplies its own runtime
-/// (`FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME` OFF) is held to the same rule. Called before the first compile attempt so
-/// a CPU fallback cannot hide it. Exposed for unit tests.
+/// (`FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME` OFF) is held to the same rule.
+/// Called before the first compile attempt so a CPU fallback cannot hide it.
+/// Exposed for unit tests.
 void checkGpuBackendSupported(GpuBackend backend, {required bool isAndroid}) {
   if (backend == GpuBackend.auto || isAndroid) return;
   throw UnsupportedError(
@@ -1391,6 +2060,28 @@ void checkGpuBackendSupported(GpuBackend backend, {required bool isAndroid}) {
     'can run the GPU on OpenCL or OpenGL ES. The GPU accelerator on this '
     'platform has a single backend; use GpuBackend.auto.',
   );
+}
+
+/// Whether an Android GPU compile needs its own shared LiteRT environment.
+///
+/// LiteRT's Android OpenCL/OpenGL accelerator (`libLiteRtClGlAccelerator.so`,
+/// verified at v2.3.2, v2.4.1 and head) stores incompatible
+/// `DelegateEnvironment` structs from `delegate_opencl.cc` and
+/// `delegate_opengl.cc` under the same
+/// `kLiteRtEnvOptionTagCallbackUserDataOnGpuEnvDestroy` option on
+/// `LiteRtEnvironment`, and each delegate blindly `reinterpret_cast`s it on
+/// reuse. Compiling an OpenGL model and then an OpenCL/`auto` model on the
+/// same environment reads an `EGLDisplay` handle as an OpenCL environment
+/// pointer and crashes. Keeping [GpuBackend.openGl] on its own per-isolate
+/// environment avoids mixing the two delegates. Exposed for unit tests.
+bool usesDedicatedAndroidOpenGlEnvironment({
+  required Set<Accelerator> accelerators,
+  required GpuBackend gpuBackend,
+  required bool isAndroid,
+}) {
+  return isAndroid &&
+      accelerators.contains(Accelerator.gpu) &&
+      gpuBackend == GpuBackend.openGl;
 }
 
 /// Checks [cache] and creates its directory before the first compile attempt.
@@ -1414,7 +2105,12 @@ void prepareGpuCompilationCache(GpuCompilationCache cache) {
   directory.createSync(recursive: true);
 }
 
-void _checkGpuCacheValue(String name, String value) {
+void _checkGpuCacheValue(String name, String value) =>
+    _checkPayloadString(name, value);
+
+// LiteRT's option parser strips one pair of quotes and does not unescape, and
+// reads one setting per line.
+void _checkPayloadString(String name, String value) {
   if (value.isEmpty) {
     throw ArgumentError.value(value, name, 'must not be empty');
   }
@@ -1440,20 +2136,43 @@ void _checkGpuCacheKey(String key) {
 
 Pointer<Utf8>? _addGpuOptions(
   LiteRtBindings rt,
-  Pointer<Void> options, {
+  Pointer<Void> optionsHandle, {
   required Precision precision,
   GpuCompilationCache? cache,
   required GpuStorageType storageType,
   required GpuBackend backend,
+  GpuOptions? options,
 }) {
   final text = buildGpuOptionsPayload(
     precision: precision,
     cache: cache,
     storageType: storageType,
     backend: backend,
+    options: options,
   );
   if (text == null) return null;
-  final identifier = 'gpu_options'.toNativeUtf8();
+  return _addOpaqueOptions(rt, optionsHandle, 'gpu_options', text);
+}
+
+/// Adds [options] as LiteRT `cpu_options` opaque options, and returns the
+/// identifier string to free with the options, or null when nothing is set.
+Pointer<Utf8>? _addCpuOptions(
+  LiteRtBindings rt,
+  Pointer<Void> optionsHandle,
+  CpuOptions options,
+) {
+  final text = buildCpuOptionsPayload(options);
+  if (text == null) return null;
+  return _addOpaqueOptions(rt, optionsHandle, 'cpu_options', text);
+}
+
+Pointer<Utf8> _addOpaqueOptions(
+  LiteRtBindings rt,
+  Pointer<Void> options,
+  String identifierText,
+  String text,
+) {
+  final identifier = identifierText.toNativeUtf8();
   final payload = text.toNativeUtf8();
   final opaqueOut = calloc<Pointer<Void>>();
   var payloadTransferred = false;
@@ -1483,6 +2202,9 @@ Pointer<Utf8>? _addGpuOptions(
     }
     if (!payloadTransferred) {
       malloc.free(payload);
+    }
+    if (!optionsTransferred) {
+      malloc.free(identifier);
     }
     calloc.free(opaqueOut);
   }
@@ -1615,6 +2337,7 @@ Pointer<Void> _createInputBuffer(
   Pointer<Void> signature,
   int index,
   List<int> inputByteSizes,
+  List<_TensorInfo> inputInfos,
   TensorBufferMode tensorBufferMode,
   List<_HostMemoryAllocation?> inputHostMemory,
   List<_HostMemoryAllocation> hostMemoryAllocations,
@@ -1645,6 +2368,7 @@ Pointer<Void> _createInputBuffer(
         index,
         tensorType,
         inputByteSizes,
+        inputInfos,
         tensorBufferMode: tensorBufferMode,
         hostMemoryForTensor: inputHostMemory,
         hostMemoryAllocations: hostMemoryAllocations,
@@ -1662,6 +2386,7 @@ Pointer<Void> _createOutputBuffer(
   int index,
   Pointer<LiteRtLayout> outputLayout,
   List<int> outputByteSizes,
+  List<_TensorInfo> outputInfos,
   TensorBufferMode tensorBufferMode,
   List<_HostMemoryAllocation?> outputHostMemory,
   List<_HostMemoryAllocation> hostMemoryAllocations,
@@ -1686,6 +2411,7 @@ Pointer<Void> _createOutputBuffer(
         index,
         tensorType,
         outputByteSizes,
+        outputInfos,
         tensorBufferMode: tensorBufferMode,
         hostMemoryForTensor: outputHostMemory,
         hostMemoryAllocations: hostMemoryAllocations,
@@ -1729,7 +2455,8 @@ Pointer<Void> _createBufferFromRequirements(
   Pointer<Void> compiledModel,
   int index,
   Pointer<LiteRtRankedTensorType> tensorType,
-  List<int> byteSizes, {
+  List<int> byteSizes,
+  List<_TensorInfo> tensorInfos, {
   required TensorBufferMode tensorBufferMode,
   required List<_HostMemoryAllocation?> hostMemoryForTensor,
   required List<_HostMemoryAllocation> hostMemoryAllocations,
@@ -1763,7 +2490,7 @@ Pointer<Void> _createBufferFromRequirements(
       'LiteRtGetTensorBufferRequirementsBufferSize $label',
       rt.getTensorBufferRequirementsBufferSize(requirementsOut.value, sizeOut),
     );
-    _checkFloat32Tensor(label, tensorType, sizeOut.value);
+    final info = _tensorInfoOf(label, tensorType, sizeOut.value);
     switch (tensorBufferMode) {
       case TensorBufferMode.managed:
         _check(
@@ -1793,6 +2520,7 @@ Pointer<Void> _createBufferFromRequirements(
         hostMemory = null;
     }
     byteSizes.add(sizeOut.value);
+    tensorInfos.add(info);
     return bufferOut.value;
   } catch (_) {
     hostMemory?.free();
@@ -1818,6 +2546,7 @@ void _releaseNative(
   Pointer<Void>? options,
   Pointer<Void>? environment,
   Pointer<Utf8>? gpuOptionsIdentifier,
+  Pointer<Utf8>? cpuOptionsIdentifier,
   List<_HostMemoryAllocation>? hostMemoryAllocations,
 }) {
   if (outputBuffers != null) {
@@ -1858,12 +2587,16 @@ void _releaseNative(
   if (environment != null &&
       environment != nullptr &&
       environment != CompiledModel._sharedEnvironment &&
+      environment != CompiledModel._sharedAndroidOpenGlEnvironment &&
       environment != CompiledModel._sharedAndroidNpuEnvironment &&
       environment != CompiledModel._sharedAppleNpuEnvironment) {
     rt.destroyEnvironment(environment);
   }
   if (gpuOptionsIdentifier != null && gpuOptionsIdentifier != nullptr) {
     malloc.free(gpuOptionsIdentifier);
+  }
+  if (cpuOptionsIdentifier != null && cpuOptionsIdentifier != nullptr) {
+    malloc.free(cpuOptionsIdentifier);
   }
 }
 
@@ -1913,23 +2646,58 @@ int _acceleratorMask(Set<Accelerator> accelerators) {
   });
 }
 
-void _checkFloat32Tensor(
+/// Element type and shape of one CompiledModel input or output.
+final class _TensorInfo {
+  const _TensorInfo(this.type, this.shape);
+
+  final TensorType type;
+  final List<int> shape;
+}
+
+// LiteRtLayout: a uint32 whose bits 0-6 hold the rank, then int32
+// dimensions[8] (litert/c/litert_layout.h, pinned by static_asserts).
+const int _kLiteRtLayoutDimensionsOffset = 4;
+const int _kLiteRtLayoutMaxRank = 8;
+
+_TensorInfo _tensorInfoOf(
   String label,
   Pointer<LiteRtRankedTensorType> tensorType,
   int byteSize,
 ) {
   // element_type is an int32 at offset 0 on every supported ABI.
   final elementType = tensorType.cast<Int32>().value;
-  if (elementType != _kLiteRtElementTypeFloat32) {
+  // fromValue maps an element type newer than TensorType to noType.
+  final type = TensorType.fromValue(elementType);
+  final elementSize = typedDataElementSizeFor(type);
+  if (elementSize == null) {
     throw UnsupportedError(
-      'CompiledModel.run supports Float32 tensors only; $label has LiteRT '
-      'element type $elementType.',
+      'CompiledModel cannot read or write $label: LiteRT element type '
+      '$elementType (${type.name}) holds no fixed-size data.',
     );
   }
-  if (byteSize % sizeOf<Float>() != 0) {
-    throw StateError('$label byte size $byteSize is not float32-aligned.');
+  if (byteSize % elementSize != 0) {
+    throw StateError(
+      '$label byte size $byteSize is not a whole number of ${type.name} '
+      'elements.',
+    );
   }
+  final layout = tensorType.cast<Uint8>() + kLiteRtRankedTensorTypeLayoutOffset;
+  final rank = layout.cast<Uint32>().value & 0x7f;
+  final dims = (layout + _kLiteRtLayoutDimensionsOffset).cast<Int32>();
+  final shape = List<int>.unmodifiable(
+    List<int>.generate(
+      rank < _kLiteRtLayoutMaxRank ? rank : _kLiteRtLayoutMaxRank,
+      (i) => dims[i],
+    ),
+  );
+  return _TensorInfo(type, shape);
 }
+
+Set<Accelerator> _acceleratorsFromMask(int mask) => {
+  if (mask & _kLiteRtHwAcceleratorCpu != 0) Accelerator.cpu,
+  if (mask & _kLiteRtHwAcceleratorGpu != 0) Accelerator.gpu,
+  if (mask & _kLiteRtHwAcceleratorNpu != 0) Accelerator.npu,
+};
 
 void _checkStructLayouts() {
   // LiteRtLayout/LiteRtRankedTensorType are opaque on the Dart side because

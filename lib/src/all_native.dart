@@ -1,3 +1,4 @@
+export 'native/custom_allocation.dart' show CustomAllocation;
 export 'native/delegate.dart';
 export 'native/interpreter.dart';
 export 'native/interpreter_options.dart';
