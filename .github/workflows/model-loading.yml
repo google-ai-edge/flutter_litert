@@ -1,0 +1,745 @@
+name: model loading
+
+# Tests the model loading libraries (lib/model_loading.dart,
+# lib/model_loading_cli.dart, lib/model_loading_manifest.dart) on their own:
+# the unit tests on every desktop runner and in Chrome, the download_models
+# command, and the integration test of example/model_loading_test_host on
+# macOS, Linux, Windows, the web, an Android emulator and an iOS simulator.
+#
+# The model files are generated demo files served by a local server
+# (example/model_loading_test_host/README.md), so no job depends on another
+# host. Before each app build, `dart run demo_models:download_models` bundles
+# what the app code uses (mode A; the web job bundles one chosen file, mode
+# B), and the test then runs every other mode inside the app. The bundled
+# files are never cached between runs: tool/bundle_models.sh starts from an
+# empty folder and checks that the command downloaded every one of them.
+#
+# It runs on a pull request that touches these libraries, their tests, the
+# host, the plugin's native build files (every app job builds them), or a
+# script or action a job here uses. To run it several times in a row on every runner kind, which is how a
+# new or changed test is counted before it lands:
+#   - by hand: Actions, "model loading", Run workflow, or
+#       gh workflow run model-loading.yml --ref <branch> -f runs=10 -f only='macos ios'
+#   - or push a branch named ci/model-loading-<runs>x, optionally followed by
+#     job names, each after a plus sign: ci/model-loading-10x,
+#     ci/model-loading-10x+macos+ios. No other workflow runs on such a branch.
+# Job names: unit, unit-macos, linux, windows, macos, ios, android, web.
+# Each run is a job of its own; none is run again, so one red job means the
+# count starts over. macOS and iOS run two at a time.
+#
+# The large real model check (integration_test/real_model_test.dart) runs
+# after the integration test of every app job when asked for: the "real"
+# input, or "+real" in the branch name (ci/model-loading-1x+linux+real). It
+# downloads one real model of about 600 MB once (kept in the Actions cache
+# by its SHA-256), serves it from the demo model server at 40 MB/s, checks
+# the memory the download takes and that a cut download is resumed with
+# every byte sent once, and writes its numbers to the job summary.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: 'Runs of every job (1 to 20)'
+        type: string
+        required: false
+        default: '1'
+      only:
+        description: 'Job names, separated by spaces (empty: all)'
+        type: string
+        required: false
+        default: ''
+      real:
+        description: 'Also run the large real model check'
+        type: boolean
+        required: false
+        default: false
+  pull_request:
+    paths:
+      - 'lib/model_loading*.dart'
+      - 'lib/src/model_loading/**'
+      - 'test/model_loading/**'
+      - 'example/model_loading_test_host/**'
+      - '.github/workflows/model-loading.yml'
+      - 'pubspec.yaml'
+      # The actions and scripts the jobs below use.
+      - '.github/actions/**'
+      - 'scripts/android_flutter_test.sh'
+      - 'scripts/android_sdk_packages.sh'
+      - 'scripts/gradle_distribution.sh'
+      - 'scripts/gradle_not_found.sh'
+      - 'scripts/ios_simulator_launch/**'
+      - 'scripts/use_local_coreml_xcframework.sh'
+      # The plugin's native build folders are left out on purpose: the host
+      # app builds them, but flutter-ci.yml already builds them on every
+      # platform for every pull request, and listing them here would start
+      # these jobs too for any native change.
+      # Last, so that it applies to every folder above: a change made only
+      # of Markdown files starts no run.
+      - '!**.md'
+  push:
+    branches:
+      - 'ci/model-loading-*x*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The same Flutter version as flutter-ci.yml.
+env:
+  FLUTTER_VERSION: '3.50.0'
+  HOST: example/model_loading_test_host
+  # The real model of the large model check: Parakeet TDT 0.6B v3 (LiteRT,
+  # int8), pinned to one revision.
+  REAL_MODEL_NAME: parakeet_tdt_0.6b_v3_5s_i8.tflite
+  REAL_MODEL_SIZE: '614437424'
+  REAL_MODEL_SHA256: f25e5972fe72048f67272e26d4badfe19d876e0fa19027cb2c6c0e0fc4da692b
+  REAL_MODEL_URL: https://huggingface.co/litert-community/parakeet-tdt-0.6b-v3/resolve/d4eae169c98e8e74706426bf2f81c5402fdf2ae6/parakeet_tdt_0.6b_v3_5s_i8.tflite
+  # Megabytes per second the demo model server sends it at.
+  REAL_MODEL_RATE: '40'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan the runs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      reps: ${{ steps.plan.outputs.reps }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+      real: ${{ steps.plan.outputs.real }}
+    steps:
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.ref_name }}
+          RUNS: ${{ inputs.runs }}
+          ONLY: ${{ inputs.only }}
+          REAL: ${{ inputs.real }}
+        run: |
+          python3 - <<'EOF'
+          import os
+          import re
+          import sys
+
+          names = ['unit', 'unit-macos', 'linux', 'windows', 'macos', 'ios',
+                   'android', 'web']
+          runs, only, real = '1', '', False
+          if os.environ['EVENT'] == 'workflow_dispatch':
+              runs = os.environ['RUNS'].strip() or '1'
+              only = os.environ['ONLY']
+              real = os.environ['REAL'] == 'true'
+          elif os.environ['EVENT'] == 'push':
+              match = re.fullmatch(r'ci/model-loading-(\d+)x((?:\+[a-z-]+)*)',
+                                   os.environ['BRANCH'])
+              if not match:
+                  sys.exit('The branch name is not ci/model-loading-<runs>x'
+                           '[+<job>...][+real]: ' + os.environ['BRANCH'])
+              runs = match.group(1)
+              only = match.group(2).replace('+', ' ')
+          if not runs.isdigit() or not 1 <= int(runs) <= 20:
+              sys.exit(f'runs must be a number from 1 to 20, not {runs!r}')
+          words = only.split()
+          real = real or 'real' in words
+          chosen = [name for name in words if name != 'real'] or names
+          unknown = [name for name in chosen if name not in names]
+          if unknown:
+              sys.exit(f'Unknown job names {unknown}; the jobs are {names}')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write(f'reps={list(range(1, int(runs) + 1))}\n')
+              out.write('jobs= ' + ' '.join(chosen) + ' \n')
+              out.write(f'real={"true" if real else "false"}\n')
+          print(f'{runs} run(s) of: {" ".join(chosen)}'
+                + (', with the large real model check' if real else ''))
+          EOF
+
+  # The unit tests of the libraries, the demo package's own tests, the
+  # host's static checks and the download_models command, on the Linux and
+  # Windows runners. Chrome runs on Linux only, as in flutter-ci.yml.
+  unit:
+    name: unit ${{ matrix.os }} (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' unit ')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Install dependencies
+        run: |
+          flutter pub get
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      - name: Model loading unit tests (VM)
+        timeout-minutes: 10
+        run: flutter test test/model_loading
+      - name: Model loading unit tests (Chrome)
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: flutter test --platform chrome test/model_loading
+      - name: Format and analyze the host
+        if: runner.os == 'Linux'
+        working-directory: ${{ env.HOST }}
+        run: |
+          dart format --output=none --set-exit-if-changed .
+          flutter analyze
+      - name: Demo package unit tests
+        timeout-minutes: 10
+        working-directory: ${{ env.HOST }}/demo_models
+        run: flutter test
+      - name: download_models command
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/with_demo_server.sh bash tool/check_download_models.sh
+      # Which runs tool/ios_integration_test.sh tries again, against sample
+      # logs: only a launch that failed before any test started.
+      - name: iOS test script retry rules
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        working-directory: ${{ env.HOST }}
+        run: bash tool/check_ios_integration_test.sh
+
+  unit-macos:
+    name: unit macos-26 (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' unit-macos ')
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Install dependencies
+        run: |
+          flutter pub get
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      - name: Model loading unit tests (VM)
+        timeout-minutes: 10
+        run: flutter test test/model_loading
+      - name: Demo package unit tests
+        timeout-minutes: 10
+        working-directory: ${{ env.HOST }}/demo_models
+        run: flutter test
+      - name: download_models command
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/with_demo_server.sh bash tool/check_download_models.sh
+
+  linux:
+    name: linux (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' linux ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Install Linux desktop dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb
+      - name: Enable Linux desktop
+        run: flutter config --enable-linux-desktop
+      - name: Install dependencies
+        run: |
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      - name: Bundle the models the app uses (mode A)
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh auto
+      - name: Model loading integration test
+        timeout-minutes: 25
+        working-directory: ${{ env.HOST }}
+        run: bash tool/run_integration_test.sh xvfb-run -a flutter test --reporter expanded integration_test/model_loading_test.dart -d linux
+      - name: Cache the real model
+        if: needs.plan.outputs.real == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: real-model
+          key: real-model-${{ env.REAL_MODEL_SHA256 }}
+      - name: Fetch the real model
+        if: needs.plan.outputs.real == 'true'
+        timeout-minutes: 15
+        run: >-
+          bash "$HOST/tool/fetch_real_model.sh" "$REAL_MODEL_URL"
+          "real-model/$REAL_MODEL_NAME" "$REAL_MODEL_SIZE" "$REAL_MODEL_SHA256"
+      - name: Large real model check
+        if: needs.plan.outputs.real == 'true'
+        timeout-minutes: 30
+        working-directory: ${{ env.HOST }}
+        run: |
+          DEMO_REAL_MODEL="$(cd ../../real-model && (pwd -W 2> /dev/null || pwd))/$REAL_MODEL_NAME"
+          export DEMO_REAL_MODEL DEMO_REAL_RATE=$REAL_MODEL_RATE
+          defines=(--dart-define=REAL_MODEL="$REAL_MODEL_NAME"
+            --dart-define=REAL_MODEL_SIZE="$REAL_MODEL_SIZE"
+            --dart-define=REAL_MODEL_SHA256="$REAL_MODEL_SHA256")
+          set +e
+          bash tool/with_demo_server.sh bash tool/run_integration_test.sh \
+            xvfb-run -a flutter test --reporter expanded integration_test/real_model_test.dart \
+            -d linux "${defines[@]}"
+          status=$?
+          # Fails when the log has no REAL_MODEL line: the check did not run.
+          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log" || status=1
+          exit "$status"
+
+  windows:
+    name: windows (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' windows ')
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Install dependencies
+        run: |
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      - name: Bundle the models the app uses (mode A)
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh auto
+      - name: Model loading integration test
+        timeout-minutes: 30
+        working-directory: ${{ env.HOST }}
+        run: bash tool/run_integration_test.sh flutter test --reporter expanded integration_test/model_loading_test.dart -d windows
+      - name: Cache the real model
+        if: needs.plan.outputs.real == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: real-model
+          key: real-model-${{ env.REAL_MODEL_SHA256 }}
+      - name: Fetch the real model
+        if: needs.plan.outputs.real == 'true'
+        timeout-minutes: 15
+        run: >-
+          bash "$HOST/tool/fetch_real_model.sh" "$REAL_MODEL_URL"
+          "real-model/$REAL_MODEL_NAME" "$REAL_MODEL_SIZE" "$REAL_MODEL_SHA256"
+      - name: Large real model check
+        if: needs.plan.outputs.real == 'true'
+        timeout-minutes: 40
+        working-directory: ${{ env.HOST }}
+        run: |
+          DEMO_REAL_MODEL="$(cd ../../real-model && (pwd -W 2> /dev/null || pwd))/$REAL_MODEL_NAME"
+          export DEMO_REAL_MODEL DEMO_REAL_RATE=$REAL_MODEL_RATE
+          defines=(--dart-define=REAL_MODEL="$REAL_MODEL_NAME"
+            --dart-define=REAL_MODEL_SIZE="$REAL_MODEL_SIZE"
+            --dart-define=REAL_MODEL_SHA256="$REAL_MODEL_SHA256")
+          set +e
+          bash tool/with_demo_server.sh bash tool/run_integration_test.sh \
+            flutter test --reporter expanded integration_test/real_model_test.dart \
+            -d windows "${defines[@]}"
+          status=$?
+          # Fails when the log has no REAL_MODEL line: the check did not run.
+          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log" || status=1
+          exit "$status"
+
+  macos:
+    name: macos (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' macos ')
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Enable macOS desktop
+        run: flutter config --enable-macos-desktop
+      - name: Install dependencies
+        run: |
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      - name: Bundle the models the app uses (mode A)
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh auto
+      - name: Model loading integration test
+        timeout-minutes: 40
+        working-directory: ${{ env.HOST }}
+        run: bash tool/run_integration_test.sh flutter test --reporter expanded integration_test/model_loading_test.dart -d macos
+      - name: Cache the real model
+        if: needs.plan.outputs.real == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: real-model
+          key: real-model-${{ env.REAL_MODEL_SHA256 }}
+      - name: Fetch the real model
+        if: needs.plan.outputs.real == 'true'
+        timeout-minutes: 15
+        run: >-
+          bash "$HOST/tool/fetch_real_model.sh" "$REAL_MODEL_URL"
+          "real-model/$REAL_MODEL_NAME" "$REAL_MODEL_SIZE" "$REAL_MODEL_SHA256"
+      - name: Large real model check
+        if: needs.plan.outputs.real == 'true'
+        timeout-minutes: 40
+        working-directory: ${{ env.HOST }}
+        run: |
+          DEMO_REAL_MODEL="$(cd ../../real-model && (pwd -W 2> /dev/null || pwd))/$REAL_MODEL_NAME"
+          export DEMO_REAL_MODEL DEMO_REAL_RATE=$REAL_MODEL_RATE
+          defines=(--dart-define=REAL_MODEL="$REAL_MODEL_NAME"
+            --dart-define=REAL_MODEL_SIZE="$REAL_MODEL_SIZE"
+            --dart-define=REAL_MODEL_SHA256="$REAL_MODEL_SHA256")
+          set +e
+          bash tool/with_demo_server.sh bash tool/run_integration_test.sh \
+            flutter test --reporter expanded integration_test/real_model_test.dart \
+            -d macos "${defines[@]}"
+          status=$?
+          # Fails when the log has no REAL_MODEL line: the check did not run.
+          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log" || status=1
+          exit "$status"
+
+  ios:
+    name: ios (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' ios ')
+    runs-on: macos-15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Select Xcode 16.4
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 16.4"
+      - name: Install dependencies
+        run: |
+          flutter pub get
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      # As the iOS jobs of flutter-ci.yml and device-tests-manual.yml do.
+      - name: Stage patched Core ML framework for SwiftPM tests
+        run: |
+          ./scripts/use_local_coreml_xcframework.sh \
+            "$GITHUB_WORKSPACE/ios/TensorFlowLiteCCoreML.xcframework"
+      - name: Bundle the models the app uses (mode A)
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh auto
+      - name: Boot iOS simulator
+        timeout-minutes: 15
+        run: |
+          UDID=$(xcrun simctl list devices available --json | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          iphones = [d for v in devices.values() for d in v if 'iPhone' in d['name']]
+          print(iphones[-1]['udid'])
+          ")
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          open -a Simulator --args -CurrentDeviceUDID "$UDID" || true
+          echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+      # tool/ios_integration_test.sh tries a launch or connection failure
+      # before any test started again on a fresh simulator. Once a test has
+      # started, a failed test, a crash, a lost connection or a timeout ends
+      # the job at once, so neither a flaky test nor a crash is hidden by a
+      # second attempt (the unit job checks these rules against sample logs).
+      - name: Model loading integration test
+        timeout-minutes: 90
+        working-directory: ${{ env.HOST }}
+        run: bash tool/ios_integration_test.sh integration_test/model_loading_test.dart --timeout 600s
+      - name: Cache the real model
+        if: needs.plan.outputs.real == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: real-model
+          key: real-model-${{ env.REAL_MODEL_SHA256 }}
+      - name: Fetch the real model
+        if: needs.plan.outputs.real == 'true'
+        timeout-minutes: 15
+        run: >-
+          bash "$HOST/tool/fetch_real_model.sh" "$REAL_MODEL_URL"
+          "real-model/$REAL_MODEL_NAME" "$REAL_MODEL_SIZE" "$REAL_MODEL_SHA256"
+      - name: Large real model check
+        if: needs.plan.outputs.real == 'true'
+        timeout-minutes: 60
+        working-directory: ${{ env.HOST }}
+        run: |
+          DEMO_REAL_MODEL="$(cd ../../real-model && (pwd -W 2> /dev/null || pwd))/$REAL_MODEL_NAME"
+          export DEMO_REAL_MODEL DEMO_REAL_RATE=$REAL_MODEL_RATE
+          defines=(--dart-define=REAL_MODEL="$REAL_MODEL_NAME"
+            --dart-define=REAL_MODEL_SIZE="$REAL_MODEL_SIZE"
+            --dart-define=REAL_MODEL_SHA256="$REAL_MODEL_SHA256")
+          set +e
+          bash tool/with_demo_server.sh bash -c \
+            'bash tool/ios_integration_test.sh integration_test/real_model_test.dart --timeout 1200s "$@" 2>&1 \
+              | tee "$RUNNER_TEMP/model-loading-integration.log"; exit "${PIPESTATUS[0]}"' \
+            real "${defines[@]}"
+          status=$?
+          # Fails when the log has no REAL_MODEL line: the check did not run.
+          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log" || status=1
+          exit "$status"
+
+  android:
+    name: android (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' android ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: Use one debug keystore for every build
+        run: |
+          mkdir -p ~/.android ~/.config/.android
+          [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey \
+            -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000 -noprompt
+          cp ~/.android/debug.keystore ~/.config/.android/debug.keystore
+      # Restores the Gradle downloads of the other host app with the same
+      # Android Gradle plugin, Kotlin and Gradle versions; never saves.
+      - uses: ./.github/actions/gradle-plugin-repositories
+        with:
+          downloads: play-services-test-host
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Install dependencies
+        run: |
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      - name: Bundle the models the app uses (mode A)
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh auto
+      - name: Cache the real model
+        if: needs.plan.outputs.real == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: real-model
+          key: real-model-${{ env.REAL_MODEL_SHA256 }}
+      - name: Fetch the real model
+        if: needs.plan.outputs.real == 'true'
+        timeout-minutes: 15
+        run: >-
+          bash "$HOST/tool/fetch_real_model.sh" "$REAL_MODEL_URL"
+          "real-model/$REAL_MODEL_NAME" "$REAL_MODEL_SIZE" "$REAL_MODEL_SHA256"
+      - name: Enable KVM for hardware-accelerated emulation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Download the emulator and its system image
+        run: bash scripts/android_sdk_packages.sh emulator 'system-images;android-34;default;x86_64'
+      # The app is built inside the emulator step, and the test runs once:
+      # ANDROID_TEST_ATTEMPTS stays at 1, so a failed test is never tried
+      # again. A launch where flutter never attached may be tried twice, as
+      # in flutter-ci.yml. The large real model check, when asked for, runs
+      # next on the same emulator (tool/android_real_model_test.sh), with a
+      # data partition the model fits in.
+      - name: Model loading integration test (Android emulator)
+        timeout-minutes: 45
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        env:
+          ANDROID_TEST_LAUNCH_ATTEMPTS: 2
+          ANDROID_TEST_LOG_DIR: ${{ github.workspace }}/build/android-test-logs
+          REAL_MODEL_RUN: ${{ needs.plan.outputs.real }}
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: ${{ needs.plan.outputs.real == 'true' && '8G' || '' }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          working-directory: ${{ env.HOST }}
+          script: |
+            bash ../../scripts/android_flutter_test.sh integration_test/model_loading_test.dart --timeout 600s
+            bash tool/android_real_model_test.sh
+      - name: Upload Android test logs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-test-logs-model-loading-${{ matrix.rep }}
+          path: build/android-test-logs/
+          if-no-files-found: ignore
+
+  web:
+    name: web (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' web ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Install dependencies
+        run: |
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      - name: Bundle one chosen model (mode B)
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh chosen
+      # In a WebDriver-controlled Chrome, in profile mode, as the web jobs of
+      # flutter-ci.yml run (ubuntu-24.04 has a chromedriver that matches its
+      # Chrome at $CHROMEWEBDRIVER). The page reads the demo files from the
+      # local server, which sends CORS headers. A web drive prints no test
+      # names, reports failure details as an empty string, and only sees a
+      # failure inside a test body. So the test records what ran and why a
+      # test failed, its driver prints that, and the step counts the results.
+      - name: Model loading integration test (chromedriver)
+        timeout-minutes: 25
+        working-directory: ${{ env.HOST }}
+        run: |
+          "$CHROMEWEBDRIVER/chromedriver" --port=4444 &
+          bash tool/with_demo_server.sh flutter drive --profile \
+            --driver=test_driver/integration_test.dart \
+            --target=integration_test/model_loading_test.dart \
+            --dart-define=BUNDLED=chosen \
+            -d web-server --browser-name=chrome
+          python3 - <<'EOF'
+          import json
+
+          data = json.load(open('build/integration_response_data.json'))
+          results = data['results']
+          failed = {name: result for name, result in results.items()
+                    if result != 'success'}
+          assert not failed, failed
+          # The 35 tests of the file but the three a browser skips: the one
+          # for the files `download_models` chooses by itself (mode A) and
+          # the two for file paths (loadFile, importFile), which the native
+          # jobs run.
+          assert len(results) == 32, sorted(results)
+          print(f'{len(results)} tests ran in Chrome, all successful')
+          EOF
+      - name: Cache the real model
+        if: needs.plan.outputs.real == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: real-model
+          key: real-model-${{ env.REAL_MODEL_SHA256 }}
+      - name: Fetch the real model
+        if: needs.plan.outputs.real == 'true'
+        timeout-minutes: 15
+        run: >-
+          bash "$HOST/tool/fetch_real_model.sh" "$REAL_MODEL_URL"
+          "real-model/$REAL_MODEL_NAME" "$REAL_MODEL_SIZE" "$REAL_MODEL_SHA256"
+      # The web keeps a downloaded file in memory and in Cache Storage, so
+      # the check reports the renderer's memory (sampled with ps) without
+      # a limit, and checks the resume and the Cache Storage writes.
+      - name: Large real model check (chromedriver)
+        if: needs.plan.outputs.real == 'true'
+        timeout-minutes: 30
+        working-directory: ${{ env.HOST }}
+        run: |
+          curl -fsS http://127.0.0.1:4444/status > /dev/null 2>&1 \
+            || { "$CHROMEWEBDRIVER/chromedriver" --port=4444 & sleep 2; }
+          export DEMO_REAL_MODEL="$GITHUB_WORKSPACE/real-model/$REAL_MODEL_NAME"
+          export DEMO_REAL_RATE=$REAL_MODEL_RATE
+          peak="$RUNNER_TEMP/renderer-peak-kb"
+          echo 0 > "$peak"
+          # The step runs with -e and pipefail: before Chrome starts, grep
+          # finds no renderer and fails, which ended the sampler at once and
+          # reported 0 MB.
+          (
+            set +e +o pipefail
+            while true; do
+              kb=$(ps -eo rss=,args= | grep -a -- '--type=renderer' | grep -v grep \
+                | awk 'BEGIN { m = 0 } { if ($1 > m) m = $1 } END { print m }')
+              [ "$kb" -gt "$(cat "$peak")" ] && echo "$kb" > "$peak"
+              sleep 1
+            done
+          ) &
+          sampler=$!
+          set +e
+          bash tool/with_demo_server.sh flutter drive --profile \
+            --driver=test_driver/integration_test.dart \
+            --target=integration_test/real_model_test.dart \
+            --dart-define=REAL_MODEL="$REAL_MODEL_NAME" \
+            --dart-define=REAL_MODEL_SIZE="$REAL_MODEL_SIZE" \
+            --dart-define=REAL_MODEL_SHA256="$REAL_MODEL_SHA256" \
+            -d web-server --browser-name=chrome
+          status=$?
+          kill "$sampler" 2> /dev/null
+          PEAK_KB=$(cat "$peak") python3 - <<'EOF'
+          import json
+          import os
+
+          data = json.load(open('build/integration_response_data.json'))
+          real = dict(data.get('real') or {})
+          real['rendererPeakRssMB'] = round(int(os.environ['PEAK_KB']) / 1024, 1)
+          line = 'REAL_MODEL ' + json.dumps(real)
+          print(line)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              out.write(f'### Large real model check (web)\n\n```\n{line}\n```\n')
+          assert not data.get('error'), data.get('error')
+          assert real.get('resumeSentRatio') == 1.0, real
+          EOF
+          checked=$?
+          [ "$status" -eq 0 ] && [ "$checked" -eq 0 ]

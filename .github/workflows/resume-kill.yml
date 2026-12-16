@@ -1,0 +1,331 @@
+name: restart test
+
+# The resume unit tests and the restart test of
+# example/model_loading_test_host (tool/resume_kill_test.sh): an app killed
+# partway through a download continues it on its next start.
+#
+# It runs once per job on a pull request that touches the download code,
+# the resume unit tests, the host app or what this workflow uses, so a
+# change to them cannot land without the restart test. Its jobs run side by
+# side and are limited to 40 (linux), 45 (windows, macos) and 60 minutes
+# (ios, android), less than the 120 minutes of the iOS job of
+# model-loading.yml, which runs on the same pull requests. To run it several
+# times, use the Actions tab (runs and jobs as inputs), or push a branch
+# named ci/resume-kill-<runs>x, optionally followed by job names, each after
+# a plus sign: ci/resume-kill-10x+macos+ios.
+# Job names: linux, windows, macos, ios, android. At most three macOS
+# runners at once: macOS and iOS share them.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: 'Runs of each job (1 to 20)'
+        default: '1'
+      jobs:
+        description: 'Jobs, separated by spaces'
+        default: 'linux windows macos ios android'
+  pull_request:
+    paths:
+      - 'lib/model_loading*.dart'
+      - 'lib/src/model_loading/**'
+      - 'test/model_loading/large/**'
+      - 'example/model_loading_test_host/**'
+      - '.github/workflows/resume-kill.yml'
+      - 'pubspec.yaml'
+      # The actions and scripts the jobs below use.
+      - '.github/actions/**'
+      - 'scripts/android_sdk_packages.sh'
+      - 'scripts/gradle_distribution.sh'
+      - 'scripts/use_local_coreml_xcframework.sh'
+      # Last, so that it applies to every folder above: a change made only
+      # of Markdown files starts no run.
+      - '!**.md'
+  push:
+    branches:
+      - 'ci/resume-kill-*x*'
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run of its previous commit; runs
+# by hand and of a ci/resume-kill branch are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+  HOST: example/model_loading_test_host
+  UNIT_TESTS: test/model_loading/large/model_resume_test.dart test/model_loading/large/model_large_files_test.dart
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan the runs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      reps: ${{ steps.plan.outputs.reps }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+      macos: ${{ steps.plan.outputs.macos }}
+      ios: ${{ steps.plan.outputs.ios }}
+    steps:
+      - id: plan
+        env:
+          BRANCH: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          RUNS: ${{ inputs.runs }}
+          JOBS: ${{ inputs.jobs }}
+        run: |
+          python3 - <<'EOF'
+          import os
+          import re
+          import sys
+
+          names = ['linux', 'windows', 'macos', 'ios', 'android']
+          if os.environ['EVENT'] == 'pull_request':
+              runs, chosen = 1, names
+          elif os.environ['EVENT'] == 'workflow_dispatch':
+              if not re.fullmatch(r'\d+', os.environ['RUNS'].strip()):
+                  sys.exit('runs must be a number')
+              runs = int(os.environ['RUNS'])
+              chosen = os.environ['JOBS'].split() or names
+          else:
+              match = re.fullmatch(r'ci/resume-kill-(\d+)x((?:\+[a-z]+)*)',
+                                   os.environ['BRANCH'])
+              if not match:
+                  sys.exit('The branch is not ci/resume-kill-<runs>x[+<job>...]')
+              runs = int(match.group(1))
+              chosen = match.group(2).replace('+', ' ').split() or names
+          if not 1 <= runs <= 20:
+              sys.exit('runs must be from 1 to 20')
+          unknown = [n for n in chosen if n not in names]
+          if unknown:
+              sys.exit(f'Unknown jobs {unknown}; the jobs are {names}')
+          both = 'macos' in chosen and 'ios' in chosen
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write(f'reps={list(range(1, runs + 1))}\n')
+              out.write('jobs= ' + ' '.join(chosen) + ' \n')
+              out.write(f'macos={1 if both else 3}\n')
+              out.write(f'ios={2 if both else 3}\n')
+          print(f'{runs} run(s) of: {" ".join(chosen)}')
+          EOF
+
+  linux:
+    name: linux (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' linux ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Install Linux desktop dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb
+      - name: Install dependencies
+        run: |
+          flutter config --enable-linux-desktop
+          flutter pub get
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      - name: Resume unit tests (VM)
+        timeout-minutes: 10
+        run: flutter test $UNIT_TESTS
+      - name: Build the restart test app
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/resume_kill_test.sh build linux
+      - name: Restart test
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/resume_kill_test.sh run linux
+
+  windows:
+    name: windows (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' windows ')
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Install dependencies
+        run: |
+          flutter pub get
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      - name: Resume unit tests (VM)
+        timeout-minutes: 10
+        run: flutter test $UNIT_TESTS
+      - name: Build the restart test app
+        timeout-minutes: 20
+        working-directory: ${{ env.HOST }}
+        run: bash tool/resume_kill_test.sh build windows
+      - name: Restart test
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/resume_kill_test.sh run windows
+
+  macos:
+    name: macos (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' macos ')
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.macos) }}
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Install dependencies
+        run: |
+          flutter config --enable-macos-desktop
+          flutter pub get
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      - name: Resume unit tests (VM)
+        timeout-minutes: 10
+        run: flutter test $UNIT_TESTS
+      - name: Build the restart test app
+        timeout-minutes: 20
+        working-directory: ${{ env.HOST }}
+        run: bash tool/resume_kill_test.sh build macos
+      - name: Restart test
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/resume_kill_test.sh run macos
+
+  ios:
+    name: ios (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' ios ')
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.ios) }}
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Select Xcode 16.4
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 16.4"
+      - name: Install dependencies
+        run: |
+          flutter pub get
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      # As the iOS job of model-loading.yml does.
+      - name: Stage patched Core ML framework for SwiftPM tests
+        run: |
+          ./scripts/use_local_coreml_xcframework.sh \
+            "$GITHUB_WORKSPACE/ios/TensorFlowLiteCCoreML.xcframework"
+      - name: Build the restart test app
+        timeout-minutes: 30
+        working-directory: ${{ env.HOST }}
+        run: bash tool/resume_kill_test.sh build ios
+      - name: Boot iOS simulator
+        timeout-minutes: 15
+        run: |
+          UDID=$(xcrun simctl list devices available --json | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          iphones = [d for v in devices.values() for d in v if 'iPhone' in d['name']]
+          print(iphones[-1]['udid'])
+          ")
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+      - name: Restart test
+        timeout-minutes: 15
+        working-directory: ${{ env.HOST }}
+        run: bash tool/resume_kill_test.sh run ios
+
+  android:
+    name: android (${{ matrix.rep }})
+    needs: plan
+    if: contains(needs.plan.outputs.jobs, ' android ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: ./.github/actions/gradle-plugin-repositories
+        with:
+          downloads: play-services-test-host
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Install dependencies
+        run: |
+          (cd "$HOST/demo_models" && flutter pub get)
+          (cd "$HOST" && flutter pub get)
+      - name: Build the restart test app
+        timeout-minutes: 25
+        working-directory: ${{ env.HOST }}
+        run: bash tool/resume_kill_test.sh build android
+      - name: Enable KVM for hardware-accelerated emulation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Download the emulator and its system image
+        run: bash scripts/android_sdk_packages.sh emulator 'system-images;android-34;default;x86_64'
+      - name: Restart test (Android emulator)
+        timeout-minutes: 30
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          working-directory: ${{ env.HOST }}
+          script: bash tool/resume_kill_test.sh run android
