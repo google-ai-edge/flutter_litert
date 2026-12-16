@@ -1,0 +1,23 @@
+name: demo_models
+description: >-
+  A stand-in for a package built on flutter_litert's model loading core: a
+  manifest of demo files, the DemoModels wrapper, a detector that loads them
+  lazily and the download_models command. Used by model_loading_test_host.
+publish_to: 'none'
+version: 1.0.0
+
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_litert:
+    path: ../../../
+  crypto: ^3.0.6
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+  http: ^1.3.0

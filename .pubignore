@@ -23,6 +23,9 @@ example/play_services_test_host/
 # web integration-test host: CI-only, not a consumer-facing example
 example_web/
 
+# model loading integration-test host: CI-only, not a consumer-facing example
+example/model_loading_test_host/
+
 # Example binary assets (model + sample images): consumers never use these;
 # only example-source cloners need them, and they get them from GitHub.
 example/assets/

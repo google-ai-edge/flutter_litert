@@ -369,7 +369,9 @@ jobs:
       # The camera-frame family is pure Dart (no native library, no dart:io),
       # so unlike the rest of test/ it can run on Windows. These cover the
       # seam detector packages hand frames through, which is worth checking on
-      # every desktop platform rather than just macOS and Linux.
+      # every desktop platform rather than just macOS and Linux. The other
+      # test/util files listed after them are pure Dart as well, and so are
+      # the model loading tests.
       - name: Run camera-frame utility tests
         run: >
           flutter test
@@ -377,11 +379,40 @@ jobs:
           test/util/camera_frame_test.dart
           test/util/camera_frame_rpc_test.dart
           test/util/yuv_conversion_test.dart
+          test/util/yuv_conversion_even_size_test.dart
+          test/util/yuv_odd_chroma_test.dart
           test/util/cover_fit_transform_test.dart
+          test/util/async_lock_test.dart
+          test/util/byte_conversion_utils_test.dart
+          test/util/compiled_io_utils_test.dart
+          test/util/decode_failure_test.dart
+          test/util/frame_throttle_test.dart
+          test/util/image_tensor_utils_test.dart
+          test/util/model_output_utils_test.dart
+          test/util/one_euro_filter_test.dart
+          test/util/typed_data_fast_path_test.dart
           test/model_loading/model_core_additions_test.dart
           test/model_loading/model_errors_test.dart
           test/model_loading/model_loading_purity_test.dart
           test/model_loading/model_usage_scanner_test.dart
+          test/model_loading/core/model_app_folder_test.dart
+          test/model_loading/core/model_cache_io_test.dart
+          test/model_loading/core/model_cache_process_test.dart
+          test/model_loading/core/model_cache_resumable_test.dart
+          test/model_loading/core/model_cli_test.dart
+          test/model_loading/core/model_cli_interrupt_test.dart
+          test/model_loading/core/model_errors_test.dart
+          test/model_loading/core/model_fetch_test.dart
+          test/model_loading/core/model_provider_test.dart
+          test/model_loading/core/model_provider_same_turn_test.dart
+          test/model_loading/core/model_sha256_test.dart
+          test/model_loading/core/model_usage_scanner_test.dart
+          test/model_loading/core/model_windows_version_test.dart
+          test/model_loading/large/model_hidden_content_range_test.dart
+          test/model_loading/large/model_http_io_test.dart
+          test/model_loading/large/model_large_files_test.dart
+          test/model_loading/large/model_redirect_test.dart
+          test/model_loading/large/model_resume_test.dart
 
       # Builds the example app and runs real CompiledModel inference inside
       # it, configuring windows/CMakeLists.txt in CI and proving the production
@@ -512,6 +543,11 @@ jobs:
       # camera_frame_rpc_test is deliberately excluded: TransferableTypedData
       # is native-only, so transferableBytes passes bytes through unchanged on
       # web and the round-trip assertions do not apply.
+      # The other test/util files listed after them are pure Dart too. Left
+      # out: byte_conversion_utils_test and typed_data_fast_path_test, whose
+      # 64-bit integer cases fail in JavaScript, tensor_type_test, which
+      # imports the dart:ffi bindings, and tensor_views_test, which runs the
+      # native interpreter.
       - name: Run web unit tests in headless Chrome
         run: >-
           flutter test --platform chrome
@@ -524,10 +560,29 @@ jobs:
           test/util/camera_frame_prepare_test.dart
           test/util/camera_frame_test.dart
           test/util/yuv_conversion_test.dart
+          test/util/yuv_conversion_even_size_test.dart
+          test/util/yuv_odd_chroma_test.dart
           test/util/cover_fit_transform_test.dart
+          test/util/async_lock_test.dart
+          test/util/compiled_io_utils_test.dart
+          test/util/decode_failure_test.dart
+          test/util/frame_throttle_test.dart
+          test/util/image_tensor_utils_test.dart
+          test/util/model_output_utils_test.dart
+          test/util/one_euro_filter_test.dart
           test/model_loading/model_core_additions_test.dart
           test/model_loading/model_errors_test.dart
           test/model_loading/model_usage_scanner_test.dart
+          test/model_loading/core/model_app_folder_test.dart
+          test/model_loading/core/model_cache_web_test.dart
+          test/model_loading/core/model_errors_test.dart
+          test/model_loading/core/model_fetch_test.dart
+          test/model_loading/core/model_http_web_test.dart
+          test/model_loading/core/model_provider_test.dart
+          test/model_loading/core/model_sha256_test.dart
+          test/model_loading/core/model_usage_scanner_test.dart
+          test/model_loading/large/model_cache_web_chunked_test.dart
+          test/model_loading/large/model_hidden_content_range_test.dart
 
       - name: Install web example dependencies
         working-directory: example_web
