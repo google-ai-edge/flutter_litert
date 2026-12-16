@@ -25,6 +25,10 @@ import 'camera_frame.dart' show CameraFrameRotation;
 /// orientation (via `CameraController.value.deviceOrientation` on mobile, or
 /// a fallback based on `MediaQuery` when the controller is still
 /// initializing).
+///
+/// [width] and [height] are the camera image's size. From a `CameraFrame`,
+/// pass `CameraFrame.visibleWidth` / `visibleHeight`, not its packed `width` /
+/// `height`, which are one larger for a YUV frame of odd width or height.
 CameraFrameRotation? rotationForFrame({
   required int width,
   required int height,
@@ -72,6 +76,10 @@ CameraFrameRotation? rotationForFrame({
 /// Deterministic from the same inputs the detection isolate receives: the
 /// pre-rotation [width] / [height], the optional [rotation] (swaps dims when
 /// 90/270), and an optional [maxDim] downscale (preserves aspect ratio).
+///
+/// [width] and [height] are the camera image's size. From a `CameraFrame`,
+/// pass `CameraFrame.visibleWidth` / `visibleHeight`, not its packed `width` /
+/// `height`, which are one larger for a YUV frame of odd width or height.
 ///
 /// Returns the post-rotation, post-downscale size in pixels. Pass this as the
 /// source size of your overlay painter's coordinate mapping.

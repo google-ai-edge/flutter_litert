@@ -16,7 +16,7 @@
 
 A Flutter plugin for on-device ML inference using LiteRT (formerly TensorFlow Lite), with bundled native runtimes for Android, iOS, macOS, Windows, and Linux, plus web runtimes for Flutter Web.
 
-It started as a fork of [`tflite_flutter`](https://pub.dev/packages/tflite_flutter), the TensorFlow Lite plugin for Flutter, and keeps that interpreter API source-compatible on native platforms. This plugin adds the modern LiteRT Next CompiledModel path, auto bundles the native dynamic libraries, adds newer utilities, adds and improves delegate support, and adds web support.
+This package is the official successor to [`tflite_flutter`](https://pub.dev/packages/tflite_flutter), the TensorFlow Lite plugin for Flutter, and keeps that interpreter API source-compatible on native platforms. This plugin adds the modern LiteRT Next CompiledModel path, auto bundles the native dynamic libraries, adds newer utilities, adds and improves delegate support, and adds web support.
 
 <!--
   Demo WebPs below: encode ALL-KEYFRAMES so no frame blends over a previous one.
@@ -174,7 +174,7 @@ lines.
 ```yaml
 dependencies:
   # tflite_flutter: ^0.11.0
-  flutter_litert: ^4.4.0
+  flutter_litert: ^4.5.0
 ```
 
 **2. Change the import.**
@@ -1342,7 +1342,7 @@ Add [`flutter_litert_flex`](https://pub.dev/packages/flutter_litert_flex) to you
 
 ```yaml
 dependencies:
-  flutter_litert: ^4.4.0
+  flutter_litert: ^4.5.0
   flutter_litert_flex: ^2.1.0
 ```
 
@@ -1753,9 +1753,9 @@ CameraController.startImageStream
 
 | Helper | Purpose |
 |---|---|
-| `prepareCameraFrame(...)` | Packs planes into a backend-neutral `CameraFrame`. No copy on the desktop path. |
+| `prepareCameraFrame(...)` | Packs planes into a backend-neutral `CameraFrame`. No copy for a single-plane BGRA/RGBA frame. |
 | `prepareCameraFrameFromImage(obj)` | Same, accepting any `CameraImage`-shaped object (`width`, `height`, `planes`), so this package needs no `camera` dependency. |
-| `CameraFrame.decodePlan()` | Backend-neutral decode instructions: colour conversion, rotation, stride padding, and operation order. |
+| `CameraFrame.decodePlan()` | Backend-neutral decode instructions: colour conversion, rotation, stride padding (BGRA/RGBA), visible size, and operation order. |
 | `rotationForFrame(...)` | Upright rotation from sensor orientation, device orientation, and lens direction. |
 | `detectionSize(...)` | Post-rotation, post-downscale size. This is the coordinate space your results live in. |
 | `FrameThrottle` | Single-slot gate; drops frames arriving while one is still processing. |
@@ -1872,6 +1872,18 @@ This is the pattern the detector packages use: colour conversion and rotation
 happen **inside** the detection isolate, so the UI thread never touches image
 data.
 
+A YUV frame of odd width or height is packed one column or row larger, with the
+last column or row repeated, because YUV420 colour conversion needs even
+dimensions. `plan.visibleWidth` and `plan.visibleHeight` keep the real size:
+crop the converted image to it when it is larger (`plan.hasStridePadding` stays
+`false` for YUV, as in 4.4.0, so existing decoders never crop a YUV source
+buffer). For `packYuv420`, a reuse buffer (`into:`) must have the even-rounded
+length `w * h * 3 ~/ 2`. No camera plugin is known to deliver an odd size in
+practice: CoreVideo (iOS and macOS; checked on macOS) rounds the chroma size up,
+Android 6 to 11 rounds it down (the last real chroma column and row are
+repeated), and Android 12+ refuses `Image.getPlanes()` for odd-size `YUV_420_888`
+images.
+
 ### Drawing the overlay
 
 The preview is cover-fitted, so it is cropped rather than letterboxed, and the
@@ -1914,14 +1926,26 @@ dependencies:
   camera_desktop: ^2.0.0   # Windows, macOS, Linux streaming
 ```
 
-Desktop and web frames arrive as a single 4-channel plane.
-`prepareCameraFrameFromImage` reads its byte order from
-`CameraImage.format.raw`, so it decodes camera_desktop 2.x (`'BGRA'` on every
-desktop platform), camera_desktop 1.x (`'RGBA'` on Linux and Windows), and
-camera_web 0.3.6+ (`'rgba8888'`) correctly without an `isBgra` argument.
+Linux and Windows frames arrive as a single 4-channel BGRA plane, and so do
+macOS frames by default. On macOS, `camera_desktop` 2.1+ delivers 2-plane NV12
+(`format.raw` 875704438, the `420v` pixel format) instead when the
+`CameraController` asks for `ImageFormatGroup.yuv420`. On iOS,
+`camera_avfoundation` delivers a single BGRA plane (`format.raw` 1111970369,
+with no `bytesPerPixel`) by default and for `ImageFormatGroup.bgra8888`, and
+2-plane NV12 for `ImageFormatGroup.yuv420` (the BGRA shape was read from
+`camera_avfoundation` 0.11.1 and has not been run on a physical iPhone). Web
+frames from `camera_web` 0.3.6+ arrive as a single 4-channel plane too.
+`prepareCameraFrameFromImage` decodes all of these. It reads a single plane's
+byte order from `CameraImage.format.raw`, so `camera_desktop` 2.x (`'BGRA'`),
+`camera_desktop` 1.x (`'RGBA'` on Linux and Windows), `camera_avfoundation` on
+iOS (`1111970369`) and `camera_web` 0.3.6+ (`'rgba8888'`) all decode correctly
+without an `isBgra` argument. (If you call the lower-level `prepareCameraFrame`
+yourself with an iOS BGRA frame, pass `pixelStride: 4`, since `bytesPerPixel`
+is null.)
 
 On Android, set `imageFormatGroup: ImageFormatGroup.yuv420` on the
-`CameraController` to prevent a JPEG fallback. It is ignored on desktop.
+`CameraController` to prevent a JPEG fallback (`ImageFormatGroup.nv21` delivers
+a single packed plane and is not decoded by `prepareCameraFrameFromImage`).
 
 ### Working demos
 
@@ -1955,41 +1979,102 @@ for when you want to control rotation or share one frame across detectors.
 
 ## Model loading types for packages
 
-`package:flutter_litert/model_loading_manifest.dart` is for packages built on
-flutter_litert whose models are too large to publish with their code. Such a
-package keeps a manifest of its model files (name, size, SHA-256 and hosts)
-and loads them at run time or bundles them at build time. This library holds
-the parts of that which need no dependency, so that packages can share them:
+`package:flutter_litert/model_loading.dart` is for packages built on
+flutter_litert whose models are too large to publish with their code. The
+package keeps a manifest of its model files (name, size, SHA-256 and hosts),
+and the apps that use it choose where the files come from:
 
-- `ModelManifest`, `ModelFile`, `ModelHost`, `ModelSource`, `ModelUsage` and
-  `ModelOption`: what the files are, where they are hosted, and which uses of
-  the package's API need which file.
-- `scanModelUsage`: finds the files an app needs by scanning its Dart source
-  for those uses.
-- `ModelException`, `ModelErrorReason`, `ModelAttempt` and
-  `ModelDownloadProgress`: what a loader reports. A package's exception
-  extends `ModelException`, so an app can catch one type for every package.
+| Mode | What the app does | At run time |
+|---|---|---|
+| A. Bundled, chosen for you (the default) | Runs `dart run <package>:download_models` before the build | The files are app assets. No network. |
+| B. Bundled, chosen by you | Runs `download_models --models a,b` or `--all` | The same as A. |
+| C. Downloaded | Nothing before the build | Each file is downloaded on first use, checked against its SHA-256 and cached. |
+| D. Mixed | Bundles some files | Bundled files first; the others are downloaded, or refused when they are not in `allowedModels`. |
+| Custom | Passes a function | The app's own storage, server or authentication. |
 
-It is pure Dart: it imports neither Flutter nor `dart:io`, so one manifest
-serves the app on every platform, including the web, and a command run with
-`dart run`. It is not exported by
-`package:flutter_litert/flutter_litert.dart`, and an app normally never
-imports it: it uses the package it depends on.
+This is the model loading core (version 3.3, `modelLoadingCoreVersion`
+`'3.3'`) that the detection packages (face_detection_tflite, pose_detection,
+hand_detection, object_detection, animal_detection, cat_detection,
+dog_detection) carried as a copy up to core v3.2. It contains no package
+name, model list, host or URL: all of those live in each package's generated
+manifest.
 
-Loading, downloading, verifying and caching the files are not part of
-flutter_litert. They need packages such as `http`, `crypto` and
-`path_provider`, which stay dependencies of the package that uses them.
+### The libraries
 
-A manifest:
+| Import | Contents | Runs |
+|---|---|---|
+| `package:flutter_litert/model_loading.dart` | `ModelProvider` (the `bundled`, `download`, `bundledThenDownload` and `custom` constructors), `ModelFetcher`, `ModelRangeFetcher`, `ModelFetchResponse`, `ModelNetworkException`, `ModelRedirectException`, `parseContentRangeStart`, `ModelSha256`, `sha256Hex`, and everything in `model_loading_manifest.dart` | In the app, on every platform including the web. Imports Flutter. |
+| `package:flutter_litert/model_loading_manifest.dart` | `ModelManifest`, `ModelFile`, `ModelHost`, `ModelSource`, `ModelUsage`, `ModelOption`, `scanModelUsage`, `ModelException`, `ModelErrorReason`, `ModelAttempt`, `ModelDownloadProgress`, `modelLoadingCoreVersion` and `isModelLoadingCoreCompatible` | Anywhere: pure Dart, with no Flutter and no `dart:io` import. |
+| `package:flutter_litert/model_loading_cli.dart` | `runModelCli`, `addPubspecAsset`, the exit codes `cliExitOk` (0), `cliExitFailure` (1) and `cliExitUsage` (64), the fetcher and SHA-256 types, and everything in `model_loading_manifest.dart` | Only under `dart run`: pure Dart with `dart:io`, no Flutter import, directly or transitively. |
+
+None of them is exported by `package:flutter_litert/flutter_litert.dart`. An
+app normally never imports them: it uses the models class of the package it
+depends on.
+
+### Building a package on it
+
+A package needs four things, and the generator writes all of them:
+
+1. a manifest (`lib/src/model_loading/<package>_model_manifest.dart`), pure
+   Dart, so that both the app and the command can import it;
+2. a models class and an exception type
+   (`lib/src/model_loading/<package>_models.dart`);
+3. a public export file (`lib/src/model_loading/<package>_model_loading.dart`),
+   exported by every public library of the package, native and web;
+4. the command, `bin/download_models.dart`.
+
+#### Generating them
+
+The generator (`core/gen_wrapper.py`) lives in
+[`hugocornellier/model-loading-kit`](https://github.com/hugocornellier/model-loading-kit)
+(or you can write the four files by hand, using the generated templates below
+as a reference):
+
+```sh
+python3 core/gen_wrapper.py --package my_detection --prefix My --out . \
+  --core flutter_litert
+```
+
+With `--core flutter_litert` the generated files import flutter_litert's
+libraries, the models class asserts that the resolved flutter_litert has core
+3.3 or a newer 3.x, and nothing is copied into
+`lib/src/model_loading/core/`. The package's `test/model_loading/` keeps only
+the three helpers its generated models test uses (`test_manifest.dart`,
+`test_cache_directory_io.dart`, `test_cache_directory_web.dart`); the core's
+own tests are flutter_litert's.
+
+The inputs, one file each per package:
+
+| Input | What it holds |
+|---|---|
+| `releases/<package>.json` | Every asset of the models release: `{"<file>": {"sha256", "size", "in_git", ...}}`. Only files matching `--include` (default `*.tflite`) become model files. |
+| `hosts/<package>.json` | The hosts, in order: `{"release_tag", "hosts": [{"id": "github" or "huggingface", "label", "native": <base URL>, "web": <base URL>, "files": "*" or [names], "web_files": "*", "in_git" or [names]}]}`. A file gets only the hosts that carry it. |
+| `descriptions/<package>.json` | One line per file: `{"<file>": "<what it is for>"}`. |
+| `usage/<package>.json` | The usage map for `--auto` (see [The usage map](#the-usage-map)). |
+
+Other flags: `--release-tag` (default `models-v1`), `--include <glob>`
+(repeatable), `--usage <path>` (default `usage/<package>.json`) and
+`--no-format`. The generator uses the Python standard library only and runs
+`dart format` on what it writes.
+
+#### The manifest
+
+Generated; shown here so you know what it holds:
 
 ```dart
-// lib/src/my_detection_model_manifest.dart
+// lib/src/model_loading/my_detection_model_manifest.dart
 import 'package:flutter_litert/model_loading_manifest.dart';
 
-const _releases = ModelHost(
-  id: 'releases',
-  label: 'Releases',
-  base: 'https://example.com/my_detection/models-v1',
+const _github = ModelHost(
+  id: 'github',
+  label: 'GitHub',
+  base: 'https://github.com/me/my_detection/releases/download/models-v1',
+);
+
+const _githubWeb = ModelHost(
+  id: 'github',
+  label: 'GitHub',
+  base: 'https://raw.githubusercontent.com/me/my_detection/models-v1/assets/models',
 );
 
 const ModelManifest myDetectionModelManifest = ModelManifest(
@@ -2000,21 +2085,79 @@ const ModelManifest myDetectionModelManifest = ModelManifest(
     ModelFile(
       name: 'detector.tflite',
       sizeBytes: 1048576,
-      sha256: '<64 hex digits>',
+      sha256: '0000000000000000000000000000000000000000000000000000000000000000',
       description: 'Finds the objects.',
       package: 'my_detection',
       version: 'models-v1',
-      nativeHosts: [_releases],
-      webHosts: [_releases],
+      nativeHosts: [_github],
+      webHosts: [_githubWeb],
+    ),
+    ModelFile(
+      name: 'detector_large.tflite',
+      sizeBytes: 8388608,
+      sha256: '1111111111111111111111111111111111111111111111111111111111111111',
+      description: 'The more accurate detector.',
+      package: 'my_detection',
+      version: 'models-v1',
+      nativeHosts: [_github],
+      webHosts: [_githubWeb],
     ),
   ],
-  usage: ModelUsage(triggers: ['MyDetector'], baseFiles: ['detector.tflite']),
+  usage: ModelUsage(
+    triggers: ['MyDetector'],
+    baseFiles: [],
+    options: [
+      ModelOption(
+        parameter: 'model',
+        enumType: 'MyModel',
+        defaultValue: 'small',
+        values: {
+          'small': ['detector.tflite'],
+          'large': ['detector_large.tflite'],
+        },
+      ),
+    ],
+    tokens: {
+      'MyModel.small': ['detector.tflite'],
+      'MyModel.large': ['detector_large.tflite'],
+      'MyModel.values': ['detector.tflite', 'detector_large.tflite'],
+    },
+  ),
 );
 ```
 
-The package's exception type:
+| `ModelFile` field | Meaning |
+|---|---|
+| `name`, `sizeBytes`, `sha256`, `description` | The file, its size in bytes, its lowercase hex SHA-256 and one line about it. |
+| `package`, `version` | The package that owns the file and its release tag. They name the download cache folder: `<package>/<version>`. |
+| `nativeHosts`, `webHosts` | The hosts that carry the file, in order, off and on the web. |
+| `bundledDirectory` | The asset folder of a file owned by another package (see [Files shared between packages](#files-shared-between-packages)); null for the package's own files, which use `ModelManifest.bundledDirectory`. |
+
+A `ModelHost` is an `id` (the kind of host, such as `github` or
+`huggingface`), a `label` (shown in messages, such as `GitHub`) and a `base`
+URL; the file is served at `<base>/<name>`.
+
+#### The models class
+
+Generated; this is what it contains, without its doc comments:
 
 ```dart
+// lib/src/model_loading/my_detection_models.dart
+import 'package:flutter/foundation.dart';
+import 'package:flutter_litert/model_loading.dart';
+
+import 'my_detection_model_manifest.dart';
+
+const String _generatedForCore = '3.3';
+
+bool _coreIsCompatible() => isModelLoadingCoreCompatible(major: 3, minor: 3);
+
+const String _coreMismatch =
+    'This package was generated for model loading core $_generatedForCore, '
+    'but the resolved flutter_litert has core $modelLoadingCoreVersion. '
+    'Upgrade flutter_litert.';
+
+/// A model file of my_detection could not be loaded.
 class MyModelException extends ModelException {
   const MyModelException({
     required super.reason,
@@ -2022,34 +2165,744 @@ class MyModelException extends ModelException {
     required super.message,
     super.attempts,
   });
+
+  @override
+  String toString() => 'MyModelException: $message';
+}
+
+/// Where my_detection gets its model files.
+class MyModels extends ModelProvider {
+  MyModels.bundled({super.directory, super.bundle})
+    : assert(_coreIsCompatible(), _coreMismatch),
+      super.bundled(myDetectionModelManifest);
+
+  MyModels.download({
+    super.hosts,
+    super.allowedModels,
+    super.cacheDirectory,
+    super.attemptsPerHost,
+    super.timeout,
+    super.fetcher,
+    super.headerTimeout,
+    super.onCacheWriteFailed,
+  }) : assert(_coreIsCompatible(), _coreMismatch),
+       super.download(myDetectionModelManifest);
+
+  MyModels.bundledThenDownload({
+    super.directory,
+    super.bundle,
+    super.hosts,
+    super.allowedModels,
+    super.cacheDirectory,
+    super.attemptsPerHost,
+    super.timeout,
+    super.fetcher,
+    super.headerTimeout,
+    super.onCacheWriteFailed,
+  }) : assert(_coreIsCompatible(), _coreMismatch),
+       super.bundledThenDownload(myDetectionModelManifest);
+
+  MyModels.custom(Future<Uint8List> Function(String file) load)
+    : assert(_coreIsCompatible(), _coreMismatch),
+      super.custom(myDetectionModelManifest, load);
+
+  /// Every model file, with its size, SHA-256 and hosts.
+  static List<ModelFile> get files => myDetectionModelManifest.files;
+
+  /// The hosts [MyModels.download] uses by default on this platform.
+  static List<String> get defaultHosts =>
+      myDetectionModelManifest.defaultHosts(web: kIsWeb);
+
+  @override
+  @protected
+  MyModelException createException({
+    required ModelErrorReason reason,
+    required String file,
+    required List<ModelAttempt> attempts,
+    required String message,
+  }) => MyModelException(
+    reason: reason,
+    file: file,
+    attempts: attempts,
+    message: message,
+  );
 }
 ```
 
-Its `reason` is a `ModelErrorReason` (`notBundled`, `notAllowed`, `offline`,
-`timeout`, `notFound`, `httpError`, `checksumMismatch` or
-`cacheWriteFailed`), and `attempts` lists every attempt.
-
-The scanner, which a package's build-time command uses to bundle only the
-files an app needs:
+The export file makes these names public, and nothing else:
 
 ```dart
-final scan = scanModelUsage(myDetectionModelManifest, {
-  'lib/main.dart': source,
-});
-print(scan.files); // The model files this code needs.
-print(scan.reasons); // One line per decision.
+// lib/src/model_loading/my_detection_model_loading.dart
+export 'package:flutter_litert/model_loading.dart'
+    show
+        ModelAttempt,
+        ModelDownloadProgress,
+        ModelDownloadProgressCallback,
+        ModelErrorReason,
+        ModelException,
+        ModelFetchResponse,
+        ModelFetcher,
+        ModelFile,
+        ModelHost;
+export 'my_detection_models.dart' show MyModelException, MyModels;
 ```
 
-It looks for the uses the manifest's `ModelUsage` lists: the detector class
-(`triggers`), named arguments that choose a model (`options`, for a bool or an
-enum parameter, optionally only when another option has a given value:
-`enabledBy` and `enabledValues`), and other identifiers (`tokens`). The scan
-reads tokens, not types, and it is conservative: a value it cannot read as a
-constant takes every file that option could need.
+#### The command
 
-`modelLoadingCoreVersion` is the version of these types. Generated code can
-assert `isModelLoadingCoreCompatible(major: 3, minor: 1)` so that an app that
-resolves an older flutter_litert fails with a clear message.
+`bin/download_models.dart`:
+
+```dart
+import 'dart:io';
+
+import 'package:flutter_litert/model_loading_cli.dart';
+import 'package:my_detection/src/model_loading/my_detection_model_manifest.dart';
+
+Future<void> main(List<String> arguments) async {
+  exitCode = await runModelCli(arguments, myDetectionModelManifest);
+}
+```
+
+`runModelCli(arguments, manifest, {ModelFetcher? fetcher, StringSink? out,
+StringSink? err, String? workingDirectory, Duration retryDelay})` returns the
+exit code; the named parameters are for tests.
+
+#### The detector
+
+Every public API that loads models takes one parameter, `MyModels? models`.
+Inside, use `final provider = models ?? MyModels.bundled();` and
+`await provider.load(name)` for exactly the files the configuration needs, on
+first use. Add a static `modelFilesFor(...)` with the same configuration
+arguments that returns that list, so apps can call `missing`, `download` and
+`isAvailable` for a configuration:
+
+```dart
+class MyDetector {
+  MyDetector({this.model = MyModel.small});
+
+  final MyModel model;
+
+  static List<String> modelFilesFor({MyModel model = MyModel.small}) => [
+    model == MyModel.small ? 'detector.tflite' : 'detector_large.tflite',
+  ];
+
+  Future<void> initialize({MyModels? models}) async {
+    final provider = models ?? MyModels.bundled();
+    for (final file in modelFilesFor(model: model)) {
+      final Uint8List bytes = await provider.load(file);
+      // Interpreter.fromBuffer(bytes), ...
+    }
+  }
+}
+```
+
+For a large model, `loadFile(name)` returns the path of the verified file in
+the download cache instead of its bytes, so the detector can use
+`Interpreter.fromFile` and never hold the file in memory. It needs a
+download mode on a native platform; keep `load` for bundled files, custom
+loaders and the web (see [loadFile and importFile](#loadfile-and-importfile)).
+
+Providers and `rootBundle` do not cross isolates: load the bytes on the
+calling isolate and send them (for example as `TransferableTypedData`).
+
+Keep the usage map and `modelFilesFor` in agreement with a test: for every
+combination of options, `scanModelUsage` of a one-line call must equal
+`modelFilesFor` with the same options.
+
+### The usage map
+
+`dart run <package>:download_models` with no flags (or `--auto`) scans the
+app's `lib/**/*.dart` for the uses the manifest's `ModelUsage` lists, and
+bundles the files they need. The generator reads it from
+`usage/<package>.json`:
+
+```json
+{
+  "triggers": ["MyDetector"],
+  "base_files": [],
+  "options": [
+    {"parameter": "enableExtra", "default": "false",
+     "values": {"true": [], "false": []}},
+    {"parameter": "model", "enum": "MyModel", "default": "small",
+     "enabled_by": "enableExtra",
+     "values": {"small": ["detector.tflite"], "large": ["detector_large.tflite"]}}
+  ],
+  "tokens": {
+    "MyModel.small": ["detector.tflite"],
+    "MyModel.large": ["detector_large.tflite"],
+    "MyModel.values": ["detector.tflite", "detector_large.tflite"]
+  },
+  "include": {"other_package": ["shared.tflite"]}
+}
+```
+
+| Key (`ModelUsage` / `ModelOption` field) | Meaning |
+|---|---|
+| `triggers` (`triggers`) | The class or function names that mean "the package is used". A match is the name as a whole word, with an optional `.named` part and an optional call. |
+| `base_files` (`baseFiles`) | Files needed whenever a trigger is used. |
+| `options` (`options`) | Named arguments of a trigger call that choose files. `parameter`, `enum` (`enumType`, absent for a bool), `default` (`defaultValue`) and `values` (the files of each value; a bool's keys are `true` and `false`). |
+| `enabled_by` (`enabledBy`) | The name of another option that gates this one. Alone, it must name a bool option, and this option needs files only where that bool can be true. |
+| `enabled_values` (`enabledValues`) | With `enabled_by` naming an enum option: the values of that option for which this option needs files, such as `"enabled_by": "mode", "enabled_values": ["full", "poseOnly"]`. |
+| `tokens` (`tokens`) | Any other name anywhere in `lib/` that needs files, such as an enum value stored in a variable, or `Enum.values`. A token inside a trigger call's own option argument is not counted again. |
+| `include` | The files of another package this package uses (see [Files shared between packages](#files-shared-between-packages)). |
+
+How the scan decides:
+
+- Comments and the text inside strings are removed first. There is no
+  analyzer: it reads names, not types.
+- For each call of a trigger, the call's top-level named arguments are read
+  (nested parentheses, brackets and braces are handled). A missing argument
+  takes its default. `true`, `false`, `Enum.value` and `.value` are
+  constants and take that value's files. Anything else (a variable, a
+  condition) takes the files of every value, and the reason says so.
+- An option whose gate cannot be open in that call (its `enabled_by` bool can
+  only be `false`, or its `enabled_by` enum can only take values outside
+  `enabled_values`) is skipped.
+- If a trigger is mentioned but never called, the defaults are used once.
+- If no trigger appears at all, nothing is bundled and the command exits
+  with code 1.
+- The command prints one reason per decision, such as
+  `lib/main.dart:12: MyDetector(...) -> detector_large.tflite` or
+  `lib/main.dart:20: uses MyModel.values -> detector.tflite, detector_large.tflite`.
+
+### What the package's apps get
+
+Every mode is a constructor of the package's models class:
+
+```dart
+// A and B. Before the build: dart run my_detection:download_models
+await detector.initialize(); // = models: MyModels.bundled()
+
+// C. Downloaded on first use, or ahead of time with progress.
+final models = MyModels.download();
+final files = MyDetector.modelFilesFor(model: MyModel.large);
+if ((await models.missing(files)).isNotEmpty) {
+  await models.download(files, onProgress: (p) => print(p.fraction));
+}
+await detector.initialize(models: models);
+
+// D. Bundled files first; only detector_large.tflite may be downloaded.
+await detector.initialize(
+  models: MyModels.bundledThenDownload(
+    allowedModels: {'detector_large.tflite'},
+  ),
+);
+
+// Custom. The bytes are used as returned: no SHA-256 check, no cache.
+await detector.initialize(
+  models: MyModels.custom((file) => myStorage.read(file)),
+);
+```
+
+`bundled({String? directory, AssetBundle? bundle})` reads from `directory`
+(default: each file's asset folder) through `bundle` (default `rootBundle`),
+and never uses the network.
+
+`download(...)` and `bundledThenDownload(...)` take these options, all
+optional:
+
+| Option | Default | What it does |
+|---|---|---|
+| `hosts` | `MyModels.defaultHosts` | The hosts to download from, in order. Replaces the defaults; spread `...MyModels.defaultHosts` after your own to keep them as fallbacks. |
+| `allowedModels` | every file | The only files this provider may load from the download cache or download. Any other non-bundled file fails with `notAllowed` without touching the network (also when cached already), is reported as not available by `isAvailable` and listed by `missing`, and is refused by `download` and `importFile`. A name that is not a file of the package throws `ArgumentError` when the provider is created. |
+| `cacheDirectory` | the app's data folder | Where downloads are stored, on native platforms. Ignored on the web. |
+| `attemptsPerHost` | `3` | Attempts at each host before the next one. At least 1, or `ArgumentError`. |
+| `timeout` | 30 seconds | The longest silence between two parts of a file; with the built-in native fetcher, also the longest wait for a connection. Positive, or `ArgumentError`. |
+| `headerTimeout` | `timeout` | The longest wait for a host's response headers, counted from the start of the request (so connecting is part of it). Raise it for a fetcher that answers only once it has the whole file. Positive, or `ArgumentError`. |
+| `fetcher` | `ModelFetcher.platform(timeout: timeout, headerTimeout: headerTimeout)` | Performs every HTTP GET. |
+| `onCacheWriteFailed` | a line in the app's log | On the web: called with a file the browser refused to store (a full quota, or no Cache Storage on this page) and the error. The file still loads, from memory, for this page only. |
+| `directory`, `bundle` | as in `bundled` | `bundledThenDownload` only. |
+
+The methods, the same in every mode:
+
+| Member | What it does |
+|---|---|
+| `load(file)` | The bytes of `file`. Concurrent loads of one file share one download. |
+| `loadFile(file, {onProgress})` | The path of `file` in the download cache, downloaded first when it is not there. A call that joins a running download of the same file receives its progress from the bytes received so far. Download modes on native platforms only (see [loadFile and importFile](#loadfile-and-importfile)). |
+| `importFile(file, path, {keepSource})` | Puts a copy the app downloaded itself into the cache, after checking its size and SHA-256 (fails with `notAllowed` if `file` is not in `allowedModels`). Returns its path in the cache. |
+| `missing(files)` | The files that are not available (neither bundled nor, when allowed, cached). Never uses the network. Always empty for custom. |
+| `download(files, {onProgress})` | Downloads and caches the missing files without loading them; a call joining a running download receives its progress from the bytes received so far. With `bundled`, a missing file fails with `notBundled`; a file not in `allowedModels` fails with `notAllowed`; both before anything is downloaded. |
+| `isAvailable(file)` | Bundled, or (when in `allowedModels`) cached with the right SHA-256 (a bad cached copy is deleted). Always true for custom. |
+| `remove(file)`, `clearCache()` | Delete one cached file (any file of the manifest), or the cached copies of the package's own files and partial downloads of them (except parts held by a running download). On Windows, when no `cacheDirectory:` was passed, `clearCache()` also deletes the package's own model files that earlier releases cached in roaming AppData (and empty folders they leave). `clearCache()` deletes nothing else: not another file in a `cacheDirectory:` folder, not the files of another package it uses (that package and the app may still need them). They do nothing for `bundled` and custom. |
+| `sourcesFor(file)` | The URLs that would be tried for `file`, in order (none for `bundled` and custom). |
+| `MyModels.files`, `MyModels.defaultHosts` | The manifest's files, and the default hosts on this platform. |
+
+`onProgress` receives `ModelDownloadProgress`: `file`, `fileIndex` (from 0),
+`fileCount` (the files being downloaded), `fileBytes` and `fileTotal` (this
+file), `bytes` and `totalBytes` (all files) and `fraction` (`bytes /
+totalBytes`, 0.0 to 1.0). An event comes when 0.5 % more of the file has
+arrived or 100 ms have passed since the last one, not once per network chunk
+(over 100,000 chunks for a 600 MB file over HTTPS). The last event of a successful download has a
+`fraction` of 1.0; when nothing is missing there is one event with
+`fileCount` 0. An error thrown by `onProgress` stops the download, keeps any
+resumable part and propagates to the caller unchanged instead of being retried.
+
+#### hosts and defaultHosts
+
+`defaultHosts` is the list of the hosts of the package's own files, in
+manifest order, for the current platform (`ModelManifest.defaultHosts(web:)`).
+When `hosts` is given:
+
+- A URL that is a host of any file in the manifest (native or web) stands
+  for its kind (its `id`): for each file it means that file's own host of
+  that kind on this platform, and a file that has no host of that kind skips
+  it. So on the web a GitHub release URL becomes the file's
+  `raw.githubusercontent.com` host, and a package's default hosts also reach
+  another package's files through that package's hosts.
+- Any other URL is a plain base: the file is fetched from
+  `<base>/<file name>`, and its label in messages is the host name.
+- Trailing slashes are trimmed, empty entries skipped and a URL is tried
+  only once. `hosts: []` means nothing is downloaded: reason `notFound`.
+
+Every file is checked against the SHA-256 in the manifest, whichever host
+served it, so any mirror is safe.
+
+#### Retries and resumed downloads
+
+Each host gets `attemptsPerHost` attempts, with waits of 1 s and then 2 s,
+for a network error, a timeout, HTTP 408, 429 or 5xx, a connection cut
+before the end of the file, and a wrong SHA-256. Any other status moves to
+the next host at once (404 counts as `notFound`, the others as
+`httpError`), except a client error (400, 403, ..., other than 404, 408, 416
+or 429) to a ranged request, which falls back once to a plain GET for the whole
+file without using up an attempt; redirects that do not lead to the file
+(`ModelRedirectException`) also move on at once as `httpError`. Bytes are
+hashed while they stream, so there is no second pass over a large file.
+
+When a connection is cut after part of a file arrived, and the fetcher is a
+`ModelRangeFetcher` (the built-in one is), the next request asks for the rest
+only (`Range: bytes=<received>-`), so the bytes already received are not
+sent again. A resume that added bytes from that host does not use up an
+attempt, up to 20 resumes per host (a failed try at a host that sent nothing
+always counts). A host that ignores the range (it answers 200, or a 206
+for another offset) is read again from the start.
+
+On Android, iOS, macOS, Linux and Windows this also works across app
+restarts. The download goes to `<file>.<first 16 hex digits of its
+SHA-256>.part`, with a small `.part.json` record of the URL, size, SHA-256
+and the host's validator (a strong `ETag`, else `Last-Modified`). When the
+app is killed, crashes or loses the network, the next download of that file
+tries the host the part came from first (then the others in order) and
+continues where the part ends: it sends `Range: bytes=<length>-` with that
+validator as `If-Range` (the built-in native fetcher, when the host sent a
+strong `ETag` or `Last-Modified`), so a host whose file changed answers 200
+and the download starts again from zero. A custom `ModelRangeFetcher` resumes
+without `If-Range`: a file put together from two versions fails the SHA-256
+check and is downloaded again from zero. Progress starts from the bytes already
+on disk. The part is used only for the same URL, size and SHA-256, and only
+with a `ModelRangeFetcher`; otherwise it is deleted and the download starts
+from zero. A resumed file whose SHA-256 is wrong is downloaded again from zero;
+the resumed try does not count as one of the host's attempts. While one
+isolate or process holds a file's part (an exclusive lock on `<part>.lock` on
+POSIX or on `<part>.json` on Windows, plus a `<part>.<pid>.<process
+instance>.lock` claim file between isolates on POSIX), another one downloading
+the same file at the same time writes to a part of its own.
+
+#### loadFile and importFile
+
+On Android, iOS, macOS, Linux and Windows, a download streams into a `.part`
+file in the cache folder, next to the final file (`<file>.<first 16 hex digits
+of its SHA-256>.part`, or `<file>.<pid>.<random>.part` when another download
+holds that one), is hashed as it arrives, and is renamed into place once its
+SHA-256 matches. The whole file is never in memory while it downloads,
+whatever its size.
+
+```dart
+final models = MyModels.download();
+final path = await models.loadFile(
+  'detector_large.tflite',
+  onProgress: (p) => print(p.fraction),
+);
+final interpreter = Interpreter.fromFile(File(path));
+```
+
+`loadFile` writes a `<file>.verified` stamp next to the verified file (its
+SHA-256, size and modification time as they were when the file was hashed), so
+a later call returns the path without hashing the file again while size and
+modification time are unchanged (a same-size rewrite that restores the original
+modification time is not detected). It throws `UnsupportedError` on the web, in
+the `bundled` and custom modes, and for a file the app bundles (a bundled asset
+has no path; use `load`).
+
+`importFile(file, path, {bool keepSource = false})` is for an app that
+downloads a file with its own tool, for example a system download manager
+that keeps going in the background. The file at `path` is checked against the
+manifest's size and SHA-256, then moved into the cache (copied when it is on
+another volume, or when `keepSource` is true), and `load`, `loadFile` and
+`isAvailable` find it without the network. A file with the wrong SHA-256 is
+left where it is and fails with `checksumMismatch`. See
+[background_downloader](#background_downloader-wi-fi-only-and-background-downloads).
+
+#### fetcher
+
+`ModelFetcher.platform({Duration timeout, Duration? headerTimeout})` is the
+built-in fetcher. On native platforms it is a `dart:io` `HttpClient` per
+GET, following up to 10 redirects (throwing `ModelRedirectException` on a loop
+or beyond 10 hops): `headerTimeout` (default `timeout`) is the longest wait for
+the response headers from the start of the request, `timeout` is also the
+longest wait to connect (so connecting fails after the shorter of the two), and
+a body that goes silent for longer than `timeout` fails with a
+`TimeoutException`. On the web it is the browser's `fetch`, read as a stream so
+progress updates during each file (`headerTimeout` covers connecting plus
+headers; `timeout` covers silence while the reader waits for body data). Both
+are `ModelRangeFetcher`s.
+
+`dart:io` reads the proxy only from the `http_proxy`, `https_proxy` and
+`no_proxy` environment variables, which apps on Android and iOS do not have.
+So on mobile the built-in fetcher ignores the system proxy (a VPN app's
+proxy, a company Wi-Fi's proxy) and connects directly, and it has no
+"Wi-Fi only" setting. To use the system's HTTP stack, pass a fetcher (the
+recipes below).
+
+Pass a subclass to use your own HTTP stack:
+
+```dart
+class MyFetcher extends ModelFetcher {
+  @override
+  Future<ModelFetchResponse> get(Uri uri) async {
+    final response = await myHttp.get(uri);
+    return ModelFetchResponse(
+      statusCode: response.statusCode,
+      contentLength: response.contentLength,
+      body: response.byteStream,
+    );
+  }
+}
+
+final models = MyModels.download(fetcher: MyFetcher());
+```
+
+`get` follows redirects itself, returns every status as it is, and throws
+only when there is no answer at all (throw `ModelRedirectException` when
+redirects do not lead to the file, so the download reports `httpError` and
+moves on without retrying). The provider does the retries, the
+timeouts and the SHA-256 check. `fetcher` replaces the `httpClient`
+(`package:http`) option of core v3 and v3.1.
+
+To let a cut download resume, also implement `ModelRangeFetcher`:
+`getFrom(uri, start)` sends `Range: bytes=<start>-` and returns the 206
+answer with `rangeStart` set from its `Content-Range` header
+(`parseContentRangeStart` reads it). A fetcher that implements only `get`
+keeps working, and every retry starts from the beginning of the file.
+
+#### Recipes: the system's HTTP stack, proxies and Wi-Fi only
+
+flutter_litert does not depend on `package:http`. These recipes are app
+code: the app adds `http` (1.5.0 or newer, for `AbortableRequest`) and the
+client package it chooses. This adapter turns any `package:http` client into
+a `ModelFetcher` that resumes cut downloads:
+
+```dart
+import 'dart:async';
+
+import 'package:flutter_litert/model_loading.dart';
+import 'package:http/http.dart' as http;
+
+/// A ModelFetcher over any package:http client.
+class HttpClientModelFetcher extends ModelFetcher
+    implements ModelRangeFetcher {
+  HttpClientModelFetcher(this.client);
+
+  final http.Client client;
+
+  @override
+  Future<ModelFetchResponse> get(Uri uri) => getFrom(uri, 0);
+
+  @override
+  Future<ModelFetchResponse> getFrom(Uri uri, int start) async {
+    final abort = Completer<void>();
+    final request = http.AbortableRequest(
+      'GET',
+      uri,
+      abortTrigger: abort.future,
+    )..maxRedirects = 10;
+    if (start > 0) request.headers['Range'] = 'bytes=$start-';
+    final response = await client.send(request);
+    StreamSubscription<List<int>>? subscription;
+    late final StreamController<List<int>> body;
+    body = StreamController<List<int>>(
+      onListen: () => subscription = response.stream.listen(
+        body.add,
+        onError: body.addError,
+        onDone: body.close,
+      ),
+      onPause: () => subscription?.pause(),
+      onResume: () => subscription?.resume(),
+      onCancel: () {
+        // The provider cancels the body on a timeout: end the request too.
+        if (!abort.isCompleted) abort.complete();
+        return subscription?.cancel();
+      },
+    );
+    return ModelFetchResponse(
+      statusCode: response.statusCode,
+      contentLength: response.contentLength,
+      rangeStart: parseContentRangeStart(response.headers['content-range']),
+      body: body.stream,
+    );
+  }
+}
+```
+
+**iOS and macOS: cupertino_http.** `NSURLSession` uses the system proxy, and
+its configuration can forbid cellular and expensive (hotspot) networks:
+
+```dart
+import 'package:cupertino_http/cupertino_http.dart';
+
+MyModels wifiOnlyModels({required bool wifiOnly}) {
+  final config = URLSessionConfiguration.defaultSessionConfiguration()
+    ..allowsCellularAccess = !wifiOnly
+    ..allowsExpensiveNetworkAccess = !wifiOnly
+    ..timeoutIntervalForRequest = const Duration(seconds: 30);
+  return MyModels.download(
+    fetcher: HttpClientModelFetcher(
+      CupertinoClient.fromSessionConfiguration(config),
+    ),
+  );
+}
+```
+
+**Android: cronet_http.** Cronet uses the system proxy:
+
+```dart
+import 'package:cronet_http/cronet_http.dart';
+
+MyModels cronetModels() {
+  final engine = CronetEngine.build(
+    cacheMode: CacheMode.disabled,
+    enableHttp2: true,
+    enableQuic: true,
+  );
+  return MyModels.download(
+    fetcher: HttpClientModelFetcher(
+      CronetClient.fromCronetEngine(engine, closeEngine: true),
+    ),
+  );
+}
+```
+
+Cronet comes from Google Play services by default; build with
+`--dart-define=cronetHttpNoPlay=true` to embed it instead. Cronet has no
+Wi-Fi only setting: for that on Android, use background_downloader.
+
+##### background_downloader: Wi-Fi only and background downloads
+
+background_downloader downloads to a file, also while the app is in the
+background, and can wait for Wi-Fi. Hand the finished file to `importFile`,
+which checks it and caches it:
+
+```dart
+import 'package:background_downloader/background_downloader.dart';
+
+Future<void> downloadInBackground(MyModels models, String name) async {
+  final task = DownloadTask(
+    url: models.sourcesFor(name).first.uri.toString(),
+    filename: name,
+    baseDirectory: BaseDirectory.temporary,
+    requiresWiFi: true,
+    retries: 3,
+    allowPause: true,
+  );
+  final result = await FileDownloader().download(task);
+  if (result.status != TaskStatus.complete) {
+    throw StateError('$name: ${result.status} ${result.exception}');
+  }
+  await models.importFile(name, await task.filePath());
+}
+```
+
+`models` must be a `download` or `bundledThenDownload` provider. On Android,
+background_downloader ignores the system proxy unless the app sets one:
+`FileDownloader().configure(globalConfig: (Config.proxy, (address, port)))`.
+
+### The `download_models` command
+
+Run in the app's root folder:
+
+```sh
+dart run my_detection:download_models                 # --auto: what lib/ uses
+dart run my_detection:download_models --models a.tflite,b.tflite
+dart run my_detection:download_models --all
+dart run my_detection:download_models --list
+dart run my_detection:download_models --help
+```
+
+| Flag | What it does |
+|---|---|
+| (none), `--auto` | Scans `lib/` with the usage map and bundles what it needs, printing each reason. Then names the files in the package's folder (or the `--out` folder) that the code no longer needs; it never deletes them. |
+| `--models <file>,<file>` | Exactly these files. Repeatable. |
+| `--all` | Every file. |
+| `--list` | Every file with its size, description, SHA-256 and native host labels (and, for a package that also uses another package's files, the owner and the asset folder of each file). Downloads nothing. |
+| `--out <dir>` | Every file into this one folder (inside the app, not its root) instead of each file's own folder. Load them with `MyModels.bundled(directory: '<dir>')`. |
+| `--host <url>` | Replaces the default hosts; repeatable, tried in order, with the same meaning as `hosts`. |
+| `--force` | Downloads again even when a verified copy is there. |
+| `--no-pubspec` | Prints the `pubspec.yaml` lines instead of adding them. |
+| `-h`, `--help` | Prints the help. |
+
+Only one of `--auto`, `--models` and `--all` per run; `--help` and `--list`
+ignore the others. `--x value` and `--x=value` both work. A file already
+there with the right SHA-256 is skipped. Each file streams to a `.part` file
+next to its target, hashed as it arrives, and is renamed into place once
+verified. Each host gets 3 attempts (1 s and 2 s waits, 30 s timeout), and a
+cut download resumes; there are no flags for these. Each folder written to
+is added under `flutter:` `assets:` in `pubspec.yaml` (`    - <folder>/`;
+`ModelManifest.pubspecAssetLine` is the line for the package's own folder),
+unless it is listed already, the folder is outside the current folder, or
+`pubspec.yaml` writes `flutter:` or `assets:` in flow style (in which case a
+warning prints the lines to add and exit code stays `0`). While downloading,
+SIGINT (Ctrl-C) and, off Windows, SIGTERM delete `.part` files being written
+and exit with `130`/`143`; parts left by a killed run are swept at the start of
+the next run. Exit codes: `0` done, `1` a file failed, no `lib/` folder, an
+output folder could not be created, or `--auto` found no use, `64` invalid
+arguments.
+
+### Where downloads are stored
+
+`<app folder>/<ModelFile.package>/<ModelFile.version>/`, where the app folder
+is:
+
+| Platform | App folder |
+|---|---|
+| Android | `/data/user/<n>/<application id>/files` (or `/data/data/<application id>/files`), the same as `path_provider`'s `getApplicationSupportDirectory()`. If it cannot be found, a folder under the temporary folder, with a note printed once. |
+| iOS | `<app container>/Library/Application Support`, the same as `getApplicationSupportDirectory()`. |
+| macOS | `~/Library/Application Support/<CFBundleIdentifier>` (read from `Contents/Info.plist`, else the executable name), the same as `getApplicationSupportDirectory()`. |
+| Windows | `%LOCALAPPDATA%\<executable name>` (`path_provider` uses `%APPDATA%\<company>\<product>`). |
+| Linux | `$XDG_DATA_HOME/<executable name>` when it is an absolute path, else `~/.local/share/<executable name>` (`path_provider` uses the application id when the app has one). |
+| Web | Cache Storage, in a cache named `<package>-<version>`; in memory for the page's lifetime when Cache Storage is not available or full. |
+
+On Windows, the package's own model files that earlier releases (with their own
+copy of the core, through `path_provider`) cached under
+`%APPDATA%\<company>\<product>\<package>\` are deleted by name (with the
+folders they leave empty) the first time a `download` or `bundledThenDownload`
+provider of the package opens its download cache in a run, and by
+`clearCache()`. Nothing is deleted there when `cacheDirectory:` is passed.
+
+`cacheDirectory:` wins on native platforms: every file goes straight into it,
+with no subfolders. It can be any folder of the app: `clearCache()` deletes
+only the package's own model files there (and partial downloads and stamps of
+them, except parts held by a running download), never another file. Next to
+`<file>`, the cache may create `<file>.verified`, `<file>.<sha16>.part`,
+`<file>.<sha16>.part.json`, `<file>.<sha16>.part.lock` (POSIX only),
+`<file>.<sha16>.part.<pid>.<instance>.lock` (POSIX only) and
+`<file>.<pid>.<hex>.part`. Writes go to a `.part` file and are then
+renamed. The part a download can continue after a restart (see
+[Retries and resumed downloads](#retries-and-resumed-downloads)) is kept for
+7 days after its last write, then deleted the next time that file is
+downloaded; a part for another SHA-256 of the file (an older version) is
+deleted the next time that file is downloaded, whatever its age. Any other
+`.part` file left by an app that was killed mid-download is deleted the next
+time that file is downloaded, once it is more than an hour old (a younger one
+may belong to another isolate or process that is still writing). A folder that
+cannot be found or written (for example `LOCALAPPDATA` or `HOME` not set) gives
+`cacheWriteFailed` from `load`, `loadFile`, `download` and `importFile`.
+
+On the web, a file larger than 128 MiB is stored in Cache Storage as
+128 MiB parts plus an index entry written last, so a browser that limits the
+size of one entry still caches it. An index whose parts are not all there
+reads as not cached, and an interrupted delete or write leaves no parts that a
+later write or `clearCache()` cannot remove. When the browser refuses a write
+(a full quota, or no Cache Storage on the page), `onCacheWriteFailed` is called
+and the file is kept in memory for the page.
+
+### Errors
+
+A file that cannot be loaded throws the package's exception, a
+`ModelException` with `file`, `reason` (a `ModelErrorReason`), `attempts`
+(every `ModelAttempt` in order: the bundle check, the `allowedModels` check,
+then each download; each with `host`, `uri`, `reason`, `statusCode`,
+`detail` and `outcome`) and `message` (a one-line summary such as
+`no bundled copy; GitHub 3x 503; Hugging Face 3x offline`, then the fix).
+
+| `ModelErrorReason` | When | The fix |
+|---|---|---|
+| `notBundled` | `bundled` and the file is not an asset. | Run the command the message names (`dart run <package>:download_models --models <file>`), add the folder to `pubspec.yaml`, rebuild; or download at run time. |
+| `notAllowed` | The file is not in `allowedModels`. Nothing was downloaded. | Add it to `allowedModels`, bundle it, or use a configuration that does not need it. |
+| `offline` | No host could be reached, or the connection was lost during the download and did not come back. | Check the network; the platform notes below; on the web, CORS. |
+| `timeout` | Every attempt timed out (or some were offline and the rest timed out). | Check the connection, or pass a longer `timeout:`. |
+| `notFound` | Every host answered 404, or no host carries the file. | Check that each host serves `<host>/<file>`, or spread `defaultHosts` into `hosts`. |
+| `httpError` | Other HTTP errors, redirects that did not end, a host that kept cutting the connection before the end of the file, or a mix. | Try again later; `attempts` shows each answer. |
+| `checksumMismatch` | A host sent bytes with the wrong SHA-256, or `importFile` was given another file. | Fix the mirror; on a public network, sign in to its captive portal. |
+| `cacheWriteFailed` | The cache could not be used (folder or part could not be created, a write failed during the download, or the verified file could not be stored, imported or read back). | Free some storage, or pass a writable `cacheDirectory:`. |
+
+A host that answered and then kept cutting the connection was reachable, so it
+is not reported as `offline`: its attempt says `The connection was cut after
+<received> of <size> bytes`, and the reason is `httpError`. If the connection
+dropped mid-download and every host tried afterwards was unreachable, the
+overall reason is `offline`.
+
+`ArgumentError` is thrown for a file name that is not in the manifest, and
+for an `attemptsPerHost` below 1 or a `timeout` or `headerTimeout` that is
+not positive.
+
+### Platform notes
+
+Runtime downloads (C and D) only; bundled models need nothing.
+
+- Android release builds need
+  `<uses-permission android:name="android.permission.INTERNET"/>`.
+- Sandboxed macOS apps need `com.apple.security.network.client` in
+  `DebugProfile.entitlements` and `Release.entitlements`.
+- iOS, Linux and Windows need nothing.
+- On the web every host must send CORS headers. `raw.githubusercontent.com`
+  and Hugging Face do; GitHub release downloads
+  (`github.com/<owner>/<repo>/releases/download/...`) do not, which is why the
+  manifest has separate `webHosts`. A resumed download needs nothing more:
+  a single `bytes=<start>-` range is a CORS-safelisted request header.
+
+The `offline`, `timeout` and web messages repeat these hints.
+
+### Files shared between packages
+
+A package can use files of another package (cat_detection and dog_detection
+use four files of animal_detection). In the usage JSON:
+`"include": {"animal_detection": ["superanimal_ssdlite_float16.tflite", ...]}`
+(or `"*"`). The generator embeds them with the owner's hosts and checksums,
+`package: 'animal_detection'`, and `bundledDirectory:
+'assets/animal_detection/models'`. Then:
+
+- `bundled()` without `directory:` reads such a file from its owner's folder
+  first, then from the package's own folder. With `directory:`, that folder
+  is the only one, for every file.
+- The command writes each file to its owner's folder and adds every folder
+  it used to `pubspec.yaml`. A file that is already there with the right
+  SHA-256 is skipped, whichever package's command put it there. The
+  unused-file note never names a file in another package's folder.
+- The download cache is the owner's (`<app folder>/animal_detection/...`), so
+  a file downloaded through one package is found by the others; `remove` acts
+  on it too, but only the owner's `clearCache` deletes it.
+- `defaultHosts` lists only the package's own hosts; a default host in
+  `hosts` still reaches the owner's host of the same kind.
+
+`ModelManifest.bundledDirectoryOf(name)` and
+`ModelManifest.bundledDirectories` give the folders.
+
+### The core version
+
+```dart
+import 'package:flutter_litert/model_loading_manifest.dart';
+
+const String version = modelLoadingCoreVersion; // '3.3'
+```
+
+`modelLoadingCoreMajor` (3) and `modelLoadingCoreMinor` (3) are its parts. A
+minor version only adds to the one before it. Generated code asserts
+`isModelLoadingCoreCompatible(major: 3, minor: 3)`, so an app that resolves a
+flutter_litert with an older core fails in debug builds with a message that
+says to upgrade flutter_litert. flutter_litert 4.4.0 has core 3.1 (the manifest
+library only); 4.5.0 has core 3.3.
+
+### No dependencies
+
+These libraries add no dependency to flutter_litert. The SHA-256 is built in
+(`ModelSha256`, `sha256Hex`; FIPS 180-4, the same digest on the VM, dart2js
+and dart2wasm, and for files over 512 MB), HTTP is `dart:io`'s `HttpClient`
+and the browser's `fetch` through `package:web` (which flutter_litert already
+depends on), and the app folder is found without `path_provider`. No
+`crypto`, `http` or `path_provider`.
+
+### Moving a package from its copy of the core
+
+See [MIGRATING_MODEL_LOADING.md](MIGRATING_MODEL_LOADING.md).
 
 ## Platform support
 

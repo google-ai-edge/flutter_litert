@@ -17,8 +17,9 @@ class ModelDownloadProgress {
     required this.totalBytes,
   });
 
-  /// The file being downloaded (the last one once everything is done; empty
-  /// when nothing had to be downloaded).
+  /// The file being downloaded (the last one once everything is done; the
+  /// last file asked for when nothing had to be downloaded, or empty for an
+  /// empty list).
   final String file;
 
   /// Zero-based position of [file] among the files being downloaded.

@@ -19,7 +19,7 @@ const String modelLoadingCoreVersion =
 const int modelLoadingCoreMajor = 3;
 
 /// The minor part of [modelLoadingCoreVersion].
-const int modelLoadingCoreMinor = 1;
+const int modelLoadingCoreMinor = 3;
 
 /// Whether code generated for core version [major].[minor] works with this
 /// core: the same major version, and a minor version no newer than this
@@ -59,6 +59,7 @@ class ModelFile {
     required this.version,
     required this.nativeHosts,
     required this.webHosts,
+    this.bundledDirectory,
   });
 
   /// The file name, such as `detector.tflite`.
@@ -85,6 +86,13 @@ class ModelFile {
   /// The default hosts on the web, in order. Every one of them sends CORS
   /// headers.
   final List<ModelHost> webHosts;
+
+  /// The app asset folder this file is bundled in by default, or null for
+  /// the manifest's [ModelManifest.bundledDirectory].
+  ///
+  /// A file a package uses from another package lives in its owner's folder,
+  /// such as `assets/<owner package>/models`, so an app that uses both packages bundles it once.
+  final String? bundledDirectory;
 
   /// The default hosts on the current kind of platform.
   List<ModelHost> hostsFor({required bool web}) => web ? webHosts : nativeHosts;
@@ -116,15 +124,19 @@ class ModelManifest {
     required this.usage,
   });
 
-  /// The Dart package, such as `my_detection`.
+  /// The Dart package, such as `my_package`.
   final String package;
 
   /// The name of the package's models class, such as `MyModels`, for
   /// messages.
   final String modelsClass;
 
-  /// The app asset folder that `download_models` writes to and the bundled
-  /// mode reads from, such as `assets/my_detection/models`.
+  /// The package's own app asset folder, such as
+  /// `assets/my_package/models`: `download_models` writes the
+  /// package's own files there and the bundled mode reads them from there.
+  /// A file with its own [ModelFile.bundledDirectory] (a file of another
+  /// package) uses that folder instead, and this one as a fallback (see
+  /// [bundledDirectoryOf]).
   final String bundledDirectory;
 
   /// Every model file the package can load, including files it uses from
@@ -154,6 +166,23 @@ class ModelManifest {
     );
   }
 
+  /// The default asset folder of the file [name]: its
+  /// [ModelFile.bundledDirectory], or else [bundledDirectory].
+  String bundledDirectoryOf(String name) {
+    final own = require(name).bundledDirectory;
+    return own == null ? bundledDirectory : _trimSlash(own);
+  }
+
+  /// Every default asset folder of the package's files, [bundledDirectory]
+  /// first.
+  List<String> get bundledDirectories => List.unmodifiable(<String>{
+    bundledDirectory,
+    for (final file in files) bundledDirectoryOf(file.name),
+  });
+
+  static String _trimSlash(String directory) =>
+      directory.replaceFirst(RegExp(r'/+$'), '');
+
   /// The package's own default hosts (the hosts of its own files), in
   /// order.
   List<String> defaultHosts({required bool web}) {
@@ -171,7 +200,9 @@ class ModelManifest {
   String downloadCommand(Iterable<String> names) =>
       'dart run $package:download_models --models ${names.join(',')}';
 
-  /// The line the app's pubspec.yaml needs (under `flutter:` `assets:`).
+  /// The line the app's pubspec.yaml needs (under `flutter:` `assets:`)
+  /// for the package's own folder. See [bundledDirectories] for every
+  /// folder.
   String get pubspecAssetLine => '    - $bundledDirectory/';
 
   /// The URLs to try for [name], in order.
@@ -253,7 +284,7 @@ class ModelUsage {
   });
 
   /// Identifiers whose presence means the app uses the package, usually the
-  /// detector class, such as `MyDetector`.
+  /// detector class, such as `Detector`.
   final List<String> triggers;
 
   /// Files every user of the package needs.
@@ -263,13 +294,13 @@ class ModelUsage {
   final List<ModelOption> options;
 
   /// Identifiers (`methodName`, `EnumType.value`) that need files wherever
-  /// they appear, such as `embed` or `MyModel.large`.
+  /// they appear, such as `getEmbedding` or `DetectorModel.large`.
   final Map<String, List<String>> tokens;
 }
 
 /// A named parameter of a trigger's constructors or methods that selects
-/// model files, such as `model: MyModel.large` or
-/// `enablePose: false`.
+/// model files, such as `model: DetectorModel.large` or
+/// `enableExtra: false`.
 class ModelOption {
   /// Creates an option.
   const ModelOption({
@@ -281,7 +312,7 @@ class ModelOption {
     this.enabledValues,
   });
 
-  /// The parameter name, such as `poseModel`.
+  /// The parameter name, such as `extraModel`.
   final String parameter;
 
   /// The enum type of the parameter, or null for a `bool`.

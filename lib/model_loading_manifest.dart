@@ -9,7 +9,8 @@
 /// including the web) and its `download_models` command (under `dart run`).
 ///
 /// It holds the types and the usage scanner only. Loading, downloading and
-/// caching the files stay in the package, with the dependencies they need.
+/// caching are in `package:flutter_litert/model_loading.dart`, and the
+/// `download_models` command in `package:flutter_litert/model_loading_cli.dart`.
 ///
 /// It is not exported by `package:flutter_litert/flutter_litert.dart`.
 library;

@@ -11,6 +11,10 @@ import 'package:flutter_test/flutter_test.dart';
 ///   any other package: a manifest is used by a package's `download_models`
 ///   command, which runs under `dart run` and cannot load `dart:ui`, and by
 ///   apps on every platform.
+/// - `model_loading_cli.dart` is pure Dart: no Flutter, no `dart:ui` and no
+///   other package, so a `bin/download_models.dart` runs under `dart run`.
+/// - `model_loading.dart` brings in no package beyond the ones flutter_litert
+///   already depends on (Flutter and `package:web`).
 /// - `flutter_litert.dart` reaches none of the model loading code, so apps
 ///   that do not import it compile none of it.
 void main() {
@@ -75,6 +79,42 @@ void main() {
           'dart run cannot load dart:ui, and the web has no dart:io; a new '
           'import here must bring in neither, nor a new dependency',
     );
+  });
+
+  test('model_loading_cli.dart is pure Dart', () {
+    final cli = closure('lib/model_loading_cli.dart');
+    expect(
+      cli.files,
+      containsAll(<String>{
+        'lib/model_loading_manifest.dart',
+        'lib/src/model_loading/model_cli.dart',
+        'lib/src/model_loading/model_fetch.dart',
+        'lib/src/model_loading/model_http.dart',
+        'lib/src/model_loading/model_sha256.dart',
+      }),
+    );
+    expect(
+      cli.files.where((f) => f.contains('model_provider')),
+      isEmpty,
+      reason: 'the provider imports Flutter',
+    );
+    // model_http.dart's conditional import names the web fetcher, which
+    // dart run never compiles; only its own imports matter here.
+    final reachedOnVm = cli.external.difference({'package:web'});
+    expect(
+      reachedOnVm,
+      everyElement(startsWith('dart:')),
+      reason: 'dart run cannot load Flutter or other packages here',
+    );
+    expect(reachedOnVm, isNot(contains('dart:ui')));
+  });
+
+  test('model_loading.dart needs no new dependency', () {
+    final library = closure('lib/model_loading.dart');
+    expect(library.external.where((u) => !u.startsWith('dart:')).toSet(), {
+      'package:flutter',
+      'package:web',
+    });
   });
 
   test('flutter_litert.dart reaches no model loading code', () {

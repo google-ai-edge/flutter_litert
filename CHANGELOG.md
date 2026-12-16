@@ -1,3 +1,182 @@
+## 4.5.0
+
+Adds the rest of the model loading core (version 3.3) for packages built on
+flutter_litert whose models are too large to publish with their code: the
+provider that bundles or downloads, verifies and caches model files, and the
+`download_models` command. Packages that carried their own copy of the core
+can now take it from flutter_litert (see
+[MIGRATING_MODEL_LOADING.md](MIGRATING_MODEL_LOADING.md)). No new dependency.
+Existing signatures are unchanged; see Camera frames below for two edge-case
+behaviour changes on odd-size YUV frames and classes that `implement`
+`PackedYuv` or `CameraFrame`. Camera frames of odd width or height are now
+packed instead of rejected, macOS NV12 frames from camera_desktop 2.1+ decode,
+and default iOS BGRA frames from camera_avfoundation decode (see Camera
+frames).
+
+### Model loading
+
+* **`package:flutter_litert/model_loading.dart`**, a new library (not
+  exported by `package:flutter_litert/flutter_litert.dart`). It exports
+  everything in `model_loading_manifest.dart`, plus:
+  * `ModelProvider` with the `bundled`, `download`, `bundledThenDownload` and
+    `custom` modes, and `load`, `loadFile`, `importFile`, `missing`,
+    `download`, `isAvailable`, `remove`, `clearCache`, `sourcesFor`,
+    `manifest`, `allowedModels` and `createException` (plus
+    `@visibleForTesting` `debugRetryDelay` and `debugCacheDirectory`).
+  * `ModelFetcher` (`ModelFetcher.platform`: `dart:io` `HttpClient` on
+    native platforms, the browser's `fetch` on the web), `ModelRangeFetcher`,
+    `ModelFetchResponse`, `ModelNetworkException`, `ModelRedirectException`
+    and `parseContentRangeStart`.
+  * `ModelSha256` and `sha256Hex`, a built-in SHA-256 that gives the same
+    digest on the VM, dart2js and dart2wasm.
+* **`package:flutter_litert/model_loading_cli.dart`**, a new pure-Dart
+  library with `dart:io` and no Flutter import, for a package's
+  `bin/download_models.dart`: `runModelCli`, `addPubspecAsset`, the exit
+  codes `cliExitOk` (0), `cliExitFailure` (1) and `cliExitUsage` (64), plus
+  the manifest, fetcher and SHA-256 exports.
+  * `--out` is compared and written as a normalized path. A `pubspec.yaml`
+    that writes `flutter:` or `assets:` in flow style is left untouched with
+    a warning (exit `0`). On SIGINT/SIGTERM while downloading, `.part` files
+    being written are deleted and the process exits with `130`/`143`;
+    leftover parts from a killed run are swept at the start of the next run.
+* Large files (core 3.3, over core 3.2):
+  * On native platforms a download streams into a `.part` file in the cache
+    folder and is hashed as it arrives, so a file is never held in memory
+    while it downloads. `loadFile` returns the verified file's path (for
+    `Interpreter.fromFile`) and writes a `<file>.verified` stamp recording
+    its SHA-256, size and modification time as they were when it was hashed,
+    so later calls do not hash it again while size and modification time are
+    unchanged (a same-size rewrite that restores the original modification
+    time is not detected).
+  * A cut download resumes with an HTTP `Range` request, and a resume that
+    made progress for that host does not use up an attempt, up to 20 resumes
+    per host. A host that ignores the range is read again from the start; a
+    host that refuses a ranged request with a client error (400, 403, ...,
+    other than 404, 408, 416 or 429) is asked once for the whole file without
+    using up an attempt. Redirects that do not lead to the file (loops or
+    more than 10 hops) fail with `httpError` and move to the next host at
+    once.
+  * `importFile` checks a file the app downloaded itself (for example with a
+    background download manager) and puts it in the cache.
+  * `allowedModels` applies consistently across `load`, `loadFile`,
+    `download`, `importFile`, `isAvailable` and `missing`, also when a copy
+    of the file is already in the cache.
+  * A call that joins a download already running for the same file receives
+    its progress from the bytes received so far. An error thrown by the
+    caller's `onProgress` callback stops the download, keeps any resumable
+    part and propagates unchanged instead of being retried.
+  * On native platforms a download also resumes after the app was killed
+    or restarted: it goes to `<file>.<sha256 prefix>.part` with a
+    `.part.json` record of the URL, size, SHA-256 and validator, and the
+    next download of that file tries that host first and sends `Range` with
+    `If-Range` (when using the built-in native fetcher and the host sent a
+    strong `ETag` or `Last-Modified`), so a changed file starts again from
+    zero. Progress starts from the bytes on disk. A resumed file with a
+    wrong SHA-256 is downloaded again from zero; the resumed try does not
+    count as one of the host's attempts. An exclusive lock (`<part>.lock` on
+    POSIX, `<part>.json` on Windows) keeps two processes (and on Windows, two
+    isolates) from writing one part, and on POSIX a
+    `<part>.<pid>.<process instance>.lock` claim file settles it between
+    isolates of the same process (using the process start time on Linux and
+    Android so a restarted process with the same pid resumes at once); a second
+    concurrent download writes to a part of its own.
+  * That part is kept for 7 days, and one for another SHA-256 of the file is
+    deleted the next time that file is downloaded, whatever its age. Any
+    other `.part` file left by a killed app is deleted on the next download
+    of that file, once it is more than an hour old. `clearCache` removes both
+    kinds, except a part that a running download still holds.
+  * `headerTimeout` (default `timeout`) is the wait for a host's response
+    headers counted from the start of the request (so connecting is part of
+    it), separate from the silence `timeout` while the body arrives; with the
+    built-in native fetcher, `timeout` also bounds establishing the
+    connection.
+  * On the web a file over 128 MiB is stored in Cache Storage as parts plus
+    an index, and `onCacheWriteFailed` reports a write the browser refuses
+    (full quota or unavailable Cache Storage); the file then stays usable
+    from memory for the page. An interrupted delete leaves no orphaned parts.
+  * A host that keeps cutting the connection fails with `httpError`, not
+    `offline`; a download that starts, loses connectivity and cannot reach
+    any host again fails with `offline`.
+  * Download progress is reported when 0.5 % more of the file has arrived or
+    100 ms have passed since the last event (plus the last event), instead of
+    once per network chunk.
+* `ModelFile.bundledDirectory`, `ModelManifest.bundledDirectoryOf` and
+  `ModelManifest.bundledDirectories`, for files a package bundles from
+  another package's asset folder.
+* Windows: copies a package's earlier releases cached in the roaming AppData
+  (`path_provider`'s `%APPDATA%\<company>\<product>`, before the cache moved
+  to `%LOCALAPPDATA%`) are removed the first time a `download` or
+  `bundledThenDownload` provider of the package opens its download cache in
+  each run, and by `clearCache()`. Only that package's own model files,
+  matched by name, and the folders they leave empty; nothing when a
+  `cacheDirectory:` is passed.
+* `modelLoadingCoreVersion` is now `'3.3'` (`modelLoadingCoreMinor` 3).
+* The README section
+  [Model loading types for packages](README.md#model-loading-types-for-packages)
+  now covers the whole core, with recipes for `cupertino_http`,
+  `cronet_http` and `background_downloader` (system proxy, Wi-Fi only,
+  background downloads).
+
+### Camera frames
+
+* **Odd frame sizes.** `packYuv420` and `prepareCameraFrame` no longer return
+  `null` for a YUV420 frame of odd width or height, which would make
+  detection silently find nothing. The frame is packed one column or row
+  larger, with the last luma column or row repeated, because YUV420 colour
+  conversion needs even dimensions. Every layout (NV12, NV21 and I420) is
+  packed.
+  * **Chroma:** CoreVideo (iOS and macOS; checked on macOS, not on an iOS
+    device) rounds the chroma size of an odd frame up to `(n + 1) ~/ 2`, and
+    those planes are copied as they are. Android 6 to 11 rounds it down to
+    `n ~/ 2`, so the last real chroma column and row are repeated to cover
+    the padded edge. Android 12 and newer refuse `Image.getPlanes()` for
+    odd-size `YUV_420_888` images, so no such frame reaches Dart.
+  * `PackedYuv` and `CameraFrame` gain `visibleWidth` and `visibleHeight`,
+    the real size. They default to `width` and `height`, which are the packed
+    (even) size (one larger than the camera image for an odd frame), so the
+    packed byte length and `strideCols` keep their meaning. Use
+    `visibleWidth` and `visibleHeight` for the image size and for mapping
+    coordinates. Note: a class that `implements PackedYuv` or
+    `implements CameraFrame` must add these two getters; code that constructs
+    or extends them is unaffected.
+  * `packYuv420(into:)`: the buffer for an odd-size frame must be
+    `w * h * 3 ~/ 2` bytes with `w = width + (width & 1)` and
+    `h = height + (height & 1)`. A buffer of `width * height * 3 ~/ 2` bytes
+    now throws `ArgumentError` for an odd-size frame, where 4.4.0 returned
+    `null`.
+  * `CameraFrame.decodePlan()` reports the visible size. For a YUV frame of
+    odd width or height it is smaller than the converted image
+    (`sourceLayout.cols` by `sourceLayout.rows * 2 ~/ 3`): crop the
+    converted image to it. `hasStridePadding` stays `false` for YUV, as in
+    4.4.0, so existing decoders never crop a YUV source buffer.
+  * `cameraFrameRpcFields` and `cameraFrameFromRpcMessage` carry the visible
+    size. A message without it decodes as before. A visible size outside
+    `1..width` or `1..height` throws a `RangeError`.
+* **Android NV21 last chroma sample.** On a semi-planar Android frame, the V
+  plane buffer ends one byte before the U sample of the last chroma pair, so
+  that sample was packed as zero, giving the bottom-right 2x2 pixels the
+  wrong colour. It is now read from the U plane.
+* **iOS BGRA frames.** `prepareCameraFrameFromImage` returned `null` for the
+  BGRA frames `camera_avfoundation` delivers unless `ImageFormatGroup.yuv420`
+  is requested (one plane with no `bytesPerPixel`), so detection silently
+  found nothing with the `camera` plugin's default format on iOS. A single
+  plane with no `bytesPerPixel` is now read as 4 bytes per pixel when its
+  `bytesPerRow` is a multiple of 4 and at least `4 * width` and its bytes
+  reach the last pixel, and `format.raw` `1111970369`
+  (`kCVPixelFormatType_32BGRA`) selects BGRA on every platform. The frame
+  shape was read from `camera_avfoundation` 0.11.1 and has not been run on a
+  physical iPhone. `prepareCameraFrame` is unchanged: a caller that maps
+  planes itself must pass `pixelStride: 4` for such a plane.
+* **Desktop and mobile camera formats documented.** The README and doc
+  comments now say what each platform delivers: BGRA on Linux and Windows;
+  on macOS BGRA by default or 2-plane NV12 (`format.raw` 875704438) with
+  `camera_desktop` 2.1+ when `ImageFormatGroup.yuv420` is requested; on iOS
+  1-plane BGRA by default or 2-plane NV12 for `ImageFormatGroup.yuv420`; on
+  Android 3-plane YUV420 for `ImageFormatGroup.yuv420` (`ImageFormatGroup.nv21`
+  is a single plane and is not decoded). `prepareCameraFrameFromImage`
+  decodes all of the supported shapes; macOS NV12 frames, padded rows
+  included, take the same path as iOS NV12 frames.
+
 ## 4.4.0
 
 Moves every native platform to LiteRT 2.4.1 and TensorFlow Lite 2.22.0, and
