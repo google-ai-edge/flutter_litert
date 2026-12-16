@@ -191,10 +191,10 @@ packages:
     dependency: transitive
     description:
       name: litert
-      sha256: c287cdfa6454445cc014633161ea04b7c343c67e06516fce94a1846463599561
+      sha256: "5956cf1eeca9df351a2e1d1ffaebc4e573919548fbf639dce91f921a08cbe5d1"
       url: "https://pub.dev"
     source: hosted
-    version: "0.1.6"
+    version: "0.1.7"
   logging:
     dependency: transitive
     description:
