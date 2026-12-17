@@ -249,7 +249,11 @@ class MapAssetBundle extends CachingAssetBundle {
       };
       final binary = const StandardMessageCodec().encodeMessage(manifest)!;
       if (key == 'AssetManifest.bin') return binary;
-      final text = json.encode(base64.encode(binary.buffer.asUint8List()));
+      final text = json.encode(
+        base64.encode(
+          binary.buffer.asUint8List(binary.offsetInBytes, binary.lengthInBytes),
+        ),
+      );
       return ByteData.sublistView(Uint8List.fromList(utf8.encode(text)));
     }
     final bytes = assets[key];
