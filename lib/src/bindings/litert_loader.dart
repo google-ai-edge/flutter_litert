@@ -285,10 +285,13 @@ DynamicLibrary _loadDesktopLibrary() {
   } else {
     final execDir = Directory(Platform.resolvedExecutable).parent.path;
     final subDir = Platform.isLinux ? 'lib/' : '';
-    final platformDir = Platform.isLinux ? 'linux/lib' : 'windows';
+    final platformDir = Platform.isLinux
+        ? linuxBundledLibraryDir(Abi.current())
+        : 'windows';
     paths = [
       '$execDir/$subDir$libName',
-      if (packagePath != null) '$packagePath/$platformDir/$libName',
+      if (packagePath != null && platformDir != null)
+        '$packagePath/$platformDir/$libName',
       libName,
     ];
   }
@@ -321,34 +324,39 @@ _LoadedLiteRtLibrary? _probeLiteRtLibraryPaths({
 }) {
   final envPath = Platform.environment[envVar];
   if (envPath != null && envPath.isNotEmpty) {
-    attemptedPaths.add('$envVar: $envPath');
-    final loaded = _tryOpenLiteRtLibrary(envPath, inferRuntimeDir: true);
-    if (loaded != null) return loaded;
+    final label = '$envVar: $envPath';
+    try {
+      final loaded = _openLiteRtLibrary(envPath, inferRuntimeDir: true);
+      attemptedPaths.add(label);
+      return loaded;
+    } catch (e) {
+      attemptedPaths.add(formatLibraryLoadFailure(label, envPath, e));
+    }
   }
 
   for (final path in paths) {
-    attemptedPaths.add(path);
-    final loaded = _tryOpenLiteRtLibrary(
-      path,
-      inferRuntimeDir: _hasDirectoryComponent(path),
-    );
-    if (loaded != null) return loaded;
+    try {
+      final loaded = _openLiteRtLibrary(
+        path,
+        inferRuntimeDir: _hasDirectoryComponent(path),
+      );
+      attemptedPaths.add(path);
+      return loaded;
+    } catch (e) {
+      attemptedPaths.add(formatLibraryLoadFailure(path, path, e));
+    }
   }
 
   return null;
 }
 
-_LoadedLiteRtLibrary? _tryOpenLiteRtLibrary(
+_LoadedLiteRtLibrary _openLiteRtLibrary(
   String path, {
   required bool inferRuntimeDir,
 }) {
-  try {
-    final library = DynamicLibrary.open(path);
-    final runtimeDir = inferRuntimeDir ? _runtimeDirForLibraryPath(path) : null;
-    return _LoadedLiteRtLibrary(library, runtimeDir);
-  } catch (_) {
-    return null;
-  }
+  final library = DynamicLibrary.open(path);
+  final runtimeDir = inferRuntimeDir ? _runtimeDirForLibraryPath(path) : null;
+  return _LoadedLiteRtLibrary(library, runtimeDir);
 }
 
 String _runtimeDirForLibraryPath(String path) {

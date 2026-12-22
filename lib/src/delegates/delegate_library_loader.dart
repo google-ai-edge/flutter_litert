@@ -1,6 +1,36 @@
 import 'dart:ffi';
 import 'dart:io';
 
+/// Returns the package-relative directory holding prebuilt Linux native
+/// libraries for [abi], or `null` when this package bundles no prebuilt
+/// libraries for that architecture.
+String? linuxBundledLibraryDir(Abi abi) => switch (abi) {
+  Abi.linuxX64 => 'linux/lib',
+  Abi.linuxArm64 => 'linux/lib/arm64',
+  _ => null,
+};
+
+/// Formats a failed [DynamicLibrary.open] attempt for diagnostics, preserving
+/// the underlying OS loader reason (for example a wrong ELF architecture or
+/// missing glibc symbol version) without repeating the path prefix.
+String formatLibraryLoadFailure(String label, String path, Object error) {
+  var detail = '$error'.trim();
+  const invalidArgPrefix = 'Invalid argument(s): ';
+  if (detail.startsWith(invalidArgPrefix)) {
+    detail = detail.substring(invalidArgPrefix.length).trim();
+  }
+  final openPrefix = "Failed to load dynamic library '$path': ";
+  if (detail.startsWith(openPrefix)) {
+    detail = detail.substring(openPrefix.length).trim();
+  }
+  final pathPrefix = '$path: ';
+  if (detail.startsWith(pathPrefix)) {
+    detail = detail.substring(pathPrefix.length).trim();
+  }
+  if (detail.isEmpty) return label;
+  return '$label ($detail)';
+}
+
 /// Returns the standard app-bundle search paths for a macOS delegate dylib
 /// bundled inside `flutter_litert`'s resource directories.
 List<String> delegateBundlePaths(String libName) {
@@ -39,17 +69,24 @@ DynamicLibrary? probeLibraryPaths({
   if (envVar != null) {
     final envPath = Platform.environment[envVar];
     if (envPath != null && envPath.isNotEmpty) {
-      attemptedPaths.add('$envVar: $envPath');
+      final label = '$envVar: $envPath';
       try {
-        return (library: DynamicLibrary.open(envPath), path: envPath);
-      } catch (_) {}
+        final library = DynamicLibrary.open(envPath);
+        attemptedPaths.add(label);
+        return (library: library, path: envPath);
+      } catch (e) {
+        attemptedPaths.add(formatLibraryLoadFailure(label, envPath, e));
+      }
     }
   }
   for (final path in paths) {
-    attemptedPaths.add(path);
     try {
-      return (library: DynamicLibrary.open(path), path: path);
-    } catch (_) {}
+      final library = DynamicLibrary.open(path);
+      attemptedPaths.add(path);
+      return (library: library, path: path);
+    } catch (e) {
+      attemptedPaths.add(formatLibraryLoadFailure(path, path, e));
+    }
   }
   return null;
 }

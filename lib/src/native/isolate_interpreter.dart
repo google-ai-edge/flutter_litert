@@ -49,6 +49,10 @@ class IsolateInterpreter {
   late final SendPort _sendPort;
   late final Isolate _isolate;
   bool _closed = false;
+  Future<void>? _closing;
+
+  // Completes when the spawned isolate has ended, and with it any native run.
+  final Completer<void> _exited = Completer<void>();
 
   // Controller to handle state changes.
   final StreamController<IsolateInterpreterState> _stateChanges =
@@ -71,6 +75,7 @@ class IsolateInterpreter {
     _isolate = await Isolate.spawn(
       _mainIsolate,
       _receivePort.sendPort,
+      onExit: _receivePort.sendPort,
       debugName: debugName,
     );
     final Completer<SendPort> sendPortCompleter = Completer<SendPort>();
@@ -84,6 +89,9 @@ class IsolateInterpreter {
       if (state is IsolateInterpreterState) {
         _state = state;
       }
+
+      // The exit message. It is always the last one.
+      if (state == null) _exited.complete();
     });
 
     await sendPortCompleter.future;
@@ -179,21 +187,24 @@ class IsolateInterpreter {
     }
   }
 
-  // Close resources and terminate the isolate.
-  //
+  /// Closes this and ends its isolate.
+  ///
+  /// A run in progress throws a [StateError]. The native call behind it cannot
+  /// be interrupted, so the returned future completes when that call has
+  /// ended. Await it before closing the [Interpreter] that this one uses.
+  Future<void> close() => _closing ??= _close();
+
   // IMPORTANT: _isolate.kill() must happen BEFORE any await, so that even
   // if close() is called without await (e.g. from a synchronous dispose()),
-  // the background isolate is killed immediately. Otherwise the native
+  // the background isolate starts no further run. Otherwise the native
   // interpreter can be freed (TfLiteInterpreterDelete) while the background
   // isolate's thread still holds references to its memory -> crash.
-  Future<void> close() async {
-    if (_closed) {
-      return;
-    }
+  Future<void> _close() async {
     _closed = true;
     _isolate.kill();
-    await _stateSubscription.cancel();
     await _stateChanges.close();
+    await _exited.future;
+    await _stateSubscription.cancel();
   }
 }
 
