@@ -329,6 +329,48 @@ jobs:
         working-directory: example
         run: flutter test test
 
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Install Linux desktop dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb mesa-vulkan-drivers
+
+      - name: Enable Linux desktop
+        run: flutter config --enable-linux-desktop
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # Unit tests load linux/lib/arm64/{libtensorflowlite_c-linux,libLiteRt}.so
+      # via the loader's Abi.linuxArm64 package-path fallback.
+      - name: Run tests
+        run: flutter test
+
+      # End-to-end production-bundle tests on Linux ARM64. FlexDelegate is
+      # deprecated and x86_64-only on Linux, so example/flex_test_host is not
+      # run here.
+      - name: Run CompiledModel integration tests (Linux ARM64 desktop)
+        working-directory: example
+        run: xvfb-run -a flutter test integration_test/compiled_model_test.dart -d linux --timeout 600s
+
+      - name: Run Interpreter/CompiledModel coexistence tests (Linux ARM64 desktop)
+        working-directory: example
+        run: xvfb-run -a flutter test integration_test/interpreter_coexistence_test.dart -d linux --timeout 600s
+
+      - name: Run Interpreter error reporter tests (Linux ARM64 desktop)
+        working-directory: example
+        run: xvfb-run -a flutter test integration_test/interpreter_error_reporter_test.dart -d linux --timeout 600s
+
   build-windows:
     runs-on: windows-2022
     # Takes 11 minutes, 13 at most in 77 runs.

@@ -1,23 +1,47 @@
-name: Build TFLite C shared library (Linux x86_64)
+name: Build TFLite C shared library (Linux)
 
-# Builds linux/lib/libtensorflowlite_c-linux.so from TensorFlow source with
-# CMake + Ninja + GCC on ubuntu-24.04 (GLIBC floor must stay at 2.38 or lower),
-# verifies it against the committed file and uploads it as an Actions
-# artifact. Nothing is released or committed.
+# Builds libtensorflowlite_c-linux.so from TensorFlow source for Linux x86_64
+# and/or arm64, verifies version/exports/GLIBC floor/model execution, and
+# uploads the resulting libraries and reports as Actions artifacts. Nothing is
+# released or committed here.
+#
+# - x86_64: built on ubuntu-24.04 (GLIBC floor <= 2.38).
+# - arm64:  built on ubuntu-24.04-arm inside quay.io/pypa/manylinux_2_28_aarch64
+#   with -static-libstdc++ -static-libgcc so the library runs on glibc >= 2.28
+#   (Ubuntu 20.04/22.04/24.04, Debian 11/12/13, Raspberry Pi OS Bookworm/Trixie,
+#   NVIDIA Jetson JetPack 5/6) with no host libstdc++.so.6 version coupling.
+#   The arm64 job also downloads the official LiteRT 2.4.1 linux_arm64 runtime
+#   and WebGPU accelerator and smoke-tests CPU, WebGPU (Mesa lavapipe), and
+#   in-process coexistence with the freshly built libtensorflowlite_c-linux.so.
 
 on:
   workflow_dispatch:
+    inputs:
+      arch:
+        description: 'Target architecture to build (arm64, x86_64, or both)'
+        type: choice
+        options:
+          - arm64
+          - x86_64
+          - both
+        default: arm64
 
 permissions:
   contents: read
 
+env:
+  TF_VERSION: v2.22.0
+  TF_VERSION_NUMBER: 2.22.0
+  LITERT_VERSION: 2.4.1
+  GCS_LITERT_ARM64_SHA256: 4b118879f95f6abe71032d07ff30ca74563e470c286df571d6337c102632a90c
+  WHEEL_WEBGPU_ARM64_SHA256: 43e1837068ac28a4b786c21f2b70c6e6676e8a044e24f195162c22317eb4d39a
+
 jobs:
-  build:
+  build-x86_64:
+    if: inputs.arch == 'x86_64' || inputs.arch == 'both'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      TF_VERSION: v2.22.0
-      TF_VERSION_NUMBER: 2.22.0
       MAX_GLIBC: '2.38'
       OLD_LIB: linux/lib/libtensorflowlite_c-linux.so
       OLD_VERSION: 2.22.0
@@ -100,7 +124,7 @@ jobs:
           glibc_max() { objdump -T "$1" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1; }
           glibcxx_max() { objdump -T "$1" | grep -o 'GLIBCXX_[0-9.]*' | sort -uV | tail -1; }
           {
-            echo "# Linux TFLite C: new $TF_VERSION_NUMBER vs committed $OLD_VERSION"
+            echo "# Linux x86_64 TFLite C: new $TF_VERSION_NUMBER vs committed $OLD_VERSION"
             echo "size old: $(stat -c %s "$OLD_LIB")  new: $(stat -c %s "$NEW")"
             echo "sha256 old: $(sha256sum "$OLD_LIB" | cut -d' ' -f1)"
             echo "sha256 new: $(sha256sum "$NEW" | cut -d' ' -f1)"
@@ -135,6 +159,186 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: libtensorflowlite_c-linux-${{ env.TF_VERSION }}
+          name: libtensorflowlite_c-linux-x86_64-${{ env.TF_VERSION }}
+          path: out/
+          retention-days: 30
+
+  build-arm64:
+    if: inputs.arch == 'arm64' || inputs.arch == 'both'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      MAX_GLIBC: '2.28'
+      OLD_LIB: linux/lib/arm64/libtensorflowlite_c-linux.so
+      X64_LIB: linux/lib/libtensorflowlite_c-linux.so
+      OLD_VERSION: 2.22.0
+      OUT: out
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Clone TensorFlow
+        run: |
+          git clone --depth 1 --branch "$TF_VERSION" \
+            https://github.com/tensorflow/tensorflow.git tf-src
+          git -C tf-src log -1 --format='%H %d'
+
+      - name: Patch TF version defines (TfLiteVersion must read the real version)
+        run: python3 scripts/patch_tflite_cmake_version.py tf-src "$TF_VERSION_NUMBER"
+
+      - name: Build libtensorflowlite_c-linux.so in manylinux_2_28_aarch64
+        run: |
+          mkdir -p "$OUT"
+          docker run --rm -v "$PWD:/work" -w /work quay.io/pypa/manylinux_2_28_aarch64 bash -euxo pipefail -c '
+            export PATH="/opt/python/cp312-cp312/bin:$PATH"
+            pip install --quiet cmake==3.31.6 ninja
+            cmake --version
+            ninja --version
+            gcc --version
+            ldd --version | head -1
+            # Static libstdc++ and libgcc avoid tying the .so to a newer host
+            # libstdc++.so.6; version_script.lds hides all non-TfLite symbols.
+            cmake -S /work/tf-src/tensorflow/lite/c -B /tmp/build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DTFLITE_ENABLE_XNNPACK=ON \
+              -DTENSORFLOW_SOURCE_DIR=/work/tf-src \
+              -DCMAKE_SHARED_LINKER_FLAGS="-static-libstdc++ -static-libgcc -Wl,--as-needed" \
+              2>&1 | tee /work/configure.log
+            if grep -q "Downloading TensorFlow repository" /work/configure.log; then
+              echo "::error::CMake fetched its own TensorFlow clone"; exit 1
+            fi
+            if [ -e /tmp/build/tensorflow-lite/tensorflow-src ]; then
+              echo "::error::found a FetchContent TensorFlow clone"; exit 1
+            fi
+            grep "^TENSORFLOW_SOURCE_DIR" /tmp/build/CMakeCache.txt
+            cmake --build /tmp/build --target tensorflowlite_c -j "$(nproc)"
+            cp /tmp/build/libtensorflowlite_c.so /work/out/libtensorflowlite_c-linux.so
+            strip --strip-unneeded /work/out/libtensorflowlite_c-linux.so
+          '
+          sudo chown -R "$(id -u):$(id -g)" "$OUT" configure.log
+          file "$OUT/libtensorflowlite_c-linux.so"
+
+      - name: Verify TFLite C library (version, model execution, exports, GLIBC floor)
+        run: |
+          NEW="$OUT/libtensorflowlite_c-linux.so"
+          R="$OUT/compare-linux-arm64.txt"
+          gcc -O1 -o tflite_c_check scripts/tflite_c_check.c -ldl
+          echo "=== new arm64 library ==="
+          ./tflite_c_check "$PWD/$NEW" "$TF_VERSION_NUMBER" test/assets/add.tflite \
+            | tee "$OUT/verify-run.txt"
+          if [ -f "$OLD_LIB" ]; then
+            echo "=== committed $OLD_VERSION arm64 library ==="
+            ./tflite_c_check "$PWD/$OLD_LIB" "$OLD_VERSION" test/assets/add.tflite
+          fi
+          grep -a -o -F "$TF_VERSION_NUMBER" "$NEW" | sort | uniq -c
+          if grep -a -q "2\.19\.0" "$NEW"; then
+            echo "::warning::the string 2.19.0 appears in the new library"
+          fi
+
+          dyn_exports() { nm -D --defined-only "$1" | awk '{print $3}' | sed 's/@.*//' | sort -u; }
+          dyn_exports "$X64_LIB" > x64-exports.txt
+          dyn_exports "$NEW" > "$OUT/exports-linux-arm64.txt"
+          glibc_max() { objdump -T "$1" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1; }
+          glibcxx_max() { objdump -T "$1" | grep -o 'GLIBCXX_[0-9.]*' | sort -uV | tail -1; }
+          {
+            echo "# Linux arm64 TFLite C: new $TF_VERSION_NUMBER"
+            echo "size new: $(stat -c %s "$NEW")"
+            echo "sha256 new: $(sha256sum "$NEW" | cut -d' ' -f1)"
+            echo "file new: $(file -b "$NEW")"
+            echo "GLIBC max new: $(glibc_max "$NEW")"
+            echo "GLIBCXX max new: $(glibcxx_max "$NEW")"
+            echo "exports x64: $(wc -l < x64-exports.txt)  arm64: $(wc -l < "$OUT/exports-linux-arm64.txt")"
+            echo "## exports vs x64 (- x64 only, + arm64 only)"
+            diff x64-exports.txt "$OUT/exports-linux-arm64.txt" | grep '^[<>]' | sed 's/^</-/; s/^>/+/' || echo "(none)"
+            echo "## NEEDED new"
+            objdump -p "$NEW" | grep -E 'NEEDED|SONAME'
+            echo "## GLIBC versions referenced by new"
+            objdump -T "$NEW" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tr '\n' ' '; echo
+          } | tee "$R"
+
+          file "$NEW" | grep -q 'ARM aarch64'
+          NEW_MAX=$(glibc_max "$NEW" | sed 's/GLIBC_//')
+          if [ "$(printf '%s\n%s\n' "$NEW_MAX" "$MAX_GLIBC" | sort -V | tail -1)" != "$MAX_GLIBC" ]; then
+            echo "::error::GLIBC floor $NEW_MAX is above $MAX_GLIBC"; exit 1
+          fi
+          if objdump -p "$NEW" | grep NEEDED | grep -E 'libstdc\+\+|libc\+\+|libgcc_s'; then
+            echo "::error::unexpected dynamic C++ runtime dependency in $NEW"; exit 1
+          fi
+
+      - name: Stage official LiteRT 2.4.1 linux_arm64 runtime and WebGPU accelerator
+        run: |
+          mkdir -p litert-arm64
+          curl -fsSL --retry 5 --retry-delay 5 \
+            -o litert-arm64/libLiteRt.so \
+            "https://storage.googleapis.com/litert/binaries/${LITERT_VERSION}/linux_arm64/libLiteRt.so"
+          echo "${GCS_LITERT_ARM64_SHA256}  litert-arm64/libLiteRt.so" | sha256sum -c -
+
+          python3 - <<'PY'
+          import hashlib, json, pathlib, urllib.request, zipfile
+          meta = json.loads(urllib.request.urlopen(
+              'https://pypi.org/pypi/ai-edge-litert/2.4.1/json', timeout=60
+          ).read())
+          matches = [u for u in meta['urls'] if 'manylinux_' in u['filename'] and u['filename'].endswith('_aarch64.whl')]
+          wheel = sorted(matches, key=lambda u: u['filename'])[-1]
+          print('Downloading', wheel['filename'])
+          whl_bytes = urllib.request.urlopen(wheel['url'], timeout=120).read()
+          assert hashlib.sha256(whl_bytes).hexdigest() == wheel['digests']['sha256']
+          whl_path = pathlib.Path('litert-arm64/ai_edge_litert.whl')
+          whl_path.write_bytes(whl_bytes)
+          with zipfile.ZipFile(whl_path) as zf:
+            pathlib.Path('litert-arm64/libLiteRtWebGpuAccelerator.so').write_bytes(
+                zf.read('ai_edge_litert/libLiteRtWebGpuAccelerator.so')
+            )
+          whl_path.unlink()
+          PY
+          echo "${WHEEL_WEBGPU_ARM64_SHA256}  litert-arm64/libLiteRtWebGpuAccelerator.so" | sha256sum -c -
+
+          cp litert-arm64/libLiteRt.so "$OUT/libLiteRt.so"
+          cp litert-arm64/libLiteRtWebGpuAccelerator.so "$OUT/libLiteRtWebGpuAccelerator-linux-arm64.so"
+
+      - name: Install Mesa lavapipe for headless WebGPU smoke test
+        uses: ./.github/actions/apt-install
+        with:
+          packages: mesa-vulkan-drivers
+
+      - name: Smoke test LiteRT CPU, WebGPU (lavapipe), and TFLite coexistence
+        run: |
+          gcc -O1 -Wall -Wextra -o litert_linux_smoke scripts/litert_linux_smoke.c -ldl -lm
+          echo "=== LiteRT CPU ==="
+          ./litert_linux_smoke cpu "$PWD/litert-arm64/libLiteRt.so" test/assets/add.tflite \
+            | tee "$OUT/verify-litert.txt"
+          echo "=== LiteRT WebGPU (Mesa lavapipe) ==="
+          VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" \
+            ./litert_linux_smoke gpu "$PWD/litert-arm64/libLiteRt.so" test/assets/add.tflite \
+            | tee -a "$OUT/verify-litert.txt"
+          echo "=== Coexistence (tflite-first) ==="
+          ./litert_linux_smoke coexist-tflite-first \
+            "$PWD/litert-arm64/libLiteRt.so" \
+            "$PWD/$OUT/libtensorflowlite_c-linux.so" \
+            test/assets/add.tflite \
+            | tee -a "$OUT/verify-litert.txt"
+          echo "=== Coexistence (litert-first) ==="
+          ./litert_linux_smoke coexist-litert-first \
+            "$PWD/litert-arm64/libLiteRt.so" \
+            "$PWD/$OUT/libtensorflowlite_c-linux.so" \
+            test/assets/add.tflite \
+            | tee -a "$OUT/verify-litert.txt"
+
+      - name: Write sha256
+        run: |
+          cd "$OUT"
+          sha256sum \
+            libtensorflowlite_c-linux.so \
+            libLiteRt.so \
+            libLiteRtWebGpuAccelerator-linux-arm64.so \
+            > SHA256SUMS.arm64
+          cat SHA256SUMS.arm64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: libtensorflowlite_c-linux-arm64-${{ env.TF_VERSION }}
           path: out/
           retention-days: 30
