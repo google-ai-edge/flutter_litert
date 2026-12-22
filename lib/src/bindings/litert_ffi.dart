@@ -139,6 +139,7 @@ final class LiteRtBindings {
             Void Function(Pointer<Void>),
             void Function(Pointer<Void>)
           >('LiteRtDestroyEnvironment'),
+      destroyEnvironmentPointer = dylib.lookup('LiteRtDestroyEnvironment'),
       createOptions = dylib
           .lookupFunction<
             Int32 Function(Pointer<Pointer<Void>>),
@@ -416,6 +417,9 @@ final class LiteRtBindings {
   final int Function(int, Pointer<LiteRtEnvOption>, Pointer<Pointer<Void>>)
   createEnvironment;
   final void Function(Pointer<Void>) destroyEnvironment;
+
+  /// The native address of [destroyEnvironment], for a [NativeFinalizer].
+  final Pointer<NativeFinalizerFunction> destroyEnvironmentPointer;
 
   final int Function(Pointer<Pointer<Void>>) createOptions;
   final void Function(Pointer<Void>) destroyOptions;

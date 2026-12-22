@@ -18,6 +18,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show debugPrint;
 
+import 'default_shapes.dart';
 import 'tensor.dart';
 import 'js_interop/litertjs_bindings.dart' as lrt;
 
@@ -115,11 +116,18 @@ class LiteRtInterpreter {
   /// Falls back from webgpu to wasm if webgpu compile fails. Inspect
   /// [activeAccelerator] on the returned interpreter to see which one
   /// was actually used.
+  ///
+  /// A model with a dynamic dimension, such as a batch size the converter left
+  /// open, runs at its default size (normally 1), as the native `Interpreter`
+  /// does before a resize. Other sizes are not available here. Throws an
+  /// [UnsupportedError] for a dynamic model that could give wrong results that
+  /// way, mostly one where a size may depend on values computed while it runs.
   static Future<LiteRtInterpreter> fromBytes(
     Uint8List bytes, {
     String accelerator = 'wasm',
   }) async {
     await lrt.waitForLiteRt();
+    bytes = withDefaultShapes(bytes);
 
     lrt.CompiledModelJS compiled;
     String resolved = accelerator;
@@ -151,6 +159,20 @@ class LiteRtInterpreter {
         .toDart
         .map(_TensorMeta.fromDetails)
         .toList(growable: false);
+
+    for (final tensor in [...inputs, ...outputs]) {
+      if (tensor.shape.any((dimension) => dimension < 0)) {
+        compiled.delete();
+        throw UnsupportedError(
+          'LiteRT.js cannot run this model: tensor "${tensor.name}" has the '
+          'dynamic shape ${tensor.shape}. LiteRT.js has no dynamic shapes, and '
+          'this model cannot safely run at its default sizes: a size may '
+          'depend on values computed while it runs, or the model has several '
+          'subgraphs or no usable default size. Convert the model with fixed '
+          'shapes, or use Interpreter.',
+        );
+      }
+    }
 
     return LiteRtInterpreter._(
       compiled,

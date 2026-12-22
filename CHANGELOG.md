@@ -1,3 +1,73 @@
+## 4.6.0
+
+Adds full Linux ARM64 (`aarch64`) support for both the classic `Interpreter`
+API and the `CompiledModel` (LiteRT Next) API, fixing
+[#54](https://github.com/google-ai-edge/flutter_litert/issues/54).
+
+### Linux ARM64 support
+
+* **Bundled native libraries (`linux/lib/arm64/`):**
+  * TensorFlow Lite C `2.22.0` (`libtensorflowlite_c-linux.so`, built in
+    `manylinux_2_28_aarch64` with static `libstdc++`/`libgcc`, XNNPACK
+    enabled, matching all 138 x86_64 exports, `GLIBC_2.27` floor).
+  * Official LiteRT `2.4.1` runtime (`libLiteRt.so`, `GLIBC_2.26` floor, no
+    dynamic `libstdc++.so.6` dependency).
+  * Official LiteRT `2.4.1` WebGPU/Vulkan GPU accelerator
+    (`libLiteRtWebGpuAccelerator.so`, `GLIBC_2.26` floor), fetched by CMake at
+    configure time with pinned SHA-256 verification and gated by
+    `FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME`.
+  * Custom ops (`libtflite_custom_ops.so`) continue to build from source on
+    every Linux architecture.
+  * The deprecated `FlexDelegate` addon (`flutter_litert_flex`) remains x86_64
+    only on Linux.
+* **CMake and Dart loader updates:**
+  * `linux/CMakeLists.txt` selects the matching `linux-x64` (`linux/lib/`) or
+    `linux-arm64` (`linux/lib/arm64/`) libraries from `FLUTTER_TARGET_PLATFORM`
+    (with `CMAKE_SYSTEM_PROCESSOR` fallback when invoked outside Flutter).
+  * Desktop `Interpreter` and `CompiledModel` Dart loaders select the
+    architecture-specific package fallback directory via `Abi.current()` during
+    `flutter test`, and preserve the underlying dynamic-loader error message in
+    `UnsupportedError` diagnostics when every candidate path fails to open.
+
+### Windows without a GPU
+
+* On a Windows PC whose only graphics adapter is Microsoft's software renderer
+  (virtual machines, PCs without a graphics driver), `CompiledModel` requests
+  that allow the CPU (`{gpu, cpu}` and the policies with a CPU fallback) now
+  run on the CPU, with `didFallback` true. That renderer is slower than the CPU
+  accelerator, and could crash the app when two isolates ran models at the same
+  time. PCs with a GPU, and requests for `{gpu}` alone, are unchanged.
+
+### Fixed
+
+* An isolate that ran a `CompiledModel` now gives its LiteRT environment back
+  when it ends. The environment owns the GPU device, and nothing destroyed it:
+  an app that ran models in short-lived isolates lost memory each time (about
+  180 MB per isolate on Windows) until `LiteRtLockTensorBuffer` or
+  `LiteRtCreateCompiledModel` failed. Close every model before its isolate
+  ends: one that is still open keeps its environment.
+* `InterpreterPool.dispose()` now frees idle interpreters before it returns. An
+  app that did not await it before a worker isolate ended lost memory each time,
+  on every platform: at least the size of the model file, and up to the whole
+  interpreter. It now deletes the `InterpreterOptions` of each interpreter too,
+  and so does `verifyCompiledModel`; before, nothing did.
+* Disposing an `InterpreterPool` that is in use is now safe: an interpreter is
+  freed when the call using it ends, and a call still waiting for its turn
+  throws a `StateError`. `IsolateInterpreter.close()` completes once the native
+  run in progress has ended.
+* Disposing an `InterpreterPool` while `initialize()` is still running is now
+  safe too: `initialize()` throws a `StateError` and everything it built is
+  freed. Before, the pool came back to life after `dispose()`, and with a
+  delegate the app crashed, because the delegate was freed while an interpreter
+  was being created with it.
+* On the web, `LiteRtInterpreter` now loads and runs a model whose converter
+  left a dimension open, such as the batch size. It used to fail with
+  `Invalid typed array length` while loading. The model runs at its default
+  size, as with the native `Interpreter` before a resize. A dynamic model
+  where a size may depend on values computed while it runs, which LiteRT.js
+  would run with wrong results, now throws an `UnsupportedError` that says so.
+  Models with fixed shapes are unchanged.
+
 ## 4.5.0
 
 Adds the rest of the model loading core (version 3.3) for packages built on

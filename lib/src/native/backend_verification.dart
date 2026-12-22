@@ -118,12 +118,12 @@ BackendVerification verifyCompiledModel(
   }
 
   Interpreter? reference;
+  InterpreterOptions? options;
   Delegate? delegate;
   final List<double> expected;
   final Float32List input;
   try {
-    final (options, d) = InterpreterFactory.create(PerformanceConfig.disabled);
-    delegate = d;
+    (options, delegate) = InterpreterFactory.create(PerformanceConfig.disabled);
     reference = Interpreter.fromBuffer(modelBytes, options: options);
     reference.allocateTensors();
 
@@ -154,6 +154,7 @@ BackendVerification verifyCompiledModel(
     return skip('reference Interpreter failed: $e');
   } finally {
     reference?.close();
+    options?.delete();
     delegate?.delete();
   }
 
