@@ -136,6 +136,7 @@
       "cwd": ".",
       "files": [
         "test/compiled_model_smoke_test.dart",
+        "test/windows_software_gpu_test.dart",
         "test/native/interpreter_cancellation_test.dart",
         "test/native/interpreter_api_parity_test.dart",
         "test/native/interpreter_info_test.dart",

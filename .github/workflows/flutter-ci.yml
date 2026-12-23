@@ -390,7 +390,10 @@ jobs:
       # fallback. This job also guards the LiteRtLayout ABI on an MSVC build
       # (68/72-byte struct sizes since LiteRT 2.3.0).
       - name: Run CompiledModel smoke tests
-        run: flutter test test/compiled_model_smoke_test.dart
+        run: >
+          flutter test
+          test/compiled_model_smoke_test.dart
+          test/windows_software_gpu_test.dart
 
       # Interpreter C API tests against the committed
       # windows/libtensorflowlite_c-win.dll, which host tests load via the
