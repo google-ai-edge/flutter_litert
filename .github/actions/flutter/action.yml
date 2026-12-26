@@ -44,10 +44,68 @@ runs:
           cygpath -w "$dir" >> "$GITHUB_PATH"
           echo "unzip is missing; using tar.exe through $dir/unzip"
         fi
+    # Official Flutter Linux release archives (releases_linux.json) are x64
+    # only, so subosito/flutter-action cannot resolve a stable release on
+    # Linux ARM64 runners. Clone the exact release tag instead; the Flutter
+    # tool then downloads the official linux-arm64 Dart SDK and Linux engine
+    # artifacts itself.
+    - name: Restore Flutter SDK cache (Linux ARM64)
+      id: arm64-sdk-cache
+      if: runner.os == 'Linux' && runner.arch == 'ARM64'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ runner.tool_cache }}/flutter-arm64-${{ inputs.flutter-version }}
+        key: flutter-linux-arm64-${{ inputs.flutter-version }}
+    - name: Restore pub cache (Linux ARM64)
+      id: arm64-pub-cache
+      if: runner.os == 'Linux' && runner.arch == 'ARM64'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ~/.pub-cache
+        key: flutter-pub-linux-arm64-${{ inputs.flutter-version }}-${{ hashFiles('**/pubspec.lock') }}
+        restore-keys: |
+          flutter-pub-linux-arm64-${{ inputs.flutter-version }}-
+    - name: Install Flutter SDK (Linux ARM64)
+      if: runner.os == 'Linux' && runner.arch == 'ARM64'
+      shell: bash
+      env:
+        FLUTTER_VERSION: ${{ inputs.flutter-version }}
+        SDK_DIR: ${{ runner.tool_cache }}/flutter-arm64-${{ inputs.flutter-version }}
+      run: | # zizmor: ignore[github-env]
+        set -euo pipefail
+        if [ ! -x "$SDK_DIR/bin/flutter" ]; then
+          install_once() {
+            rm -rf "$SDK_DIR"
+            git clone --depth 1 --branch "$FLUTTER_VERSION" \
+              https://github.com/flutter/flutter.git "$SDK_DIR"
+            "$SDK_DIR/bin/flutter" --version
+            "$SDK_DIR/bin/flutter" precache --linux
+          }
+          if ! install_once; then
+            echo "::warning::setting up Flutter ARM64 failed; trying again in 30 seconds"
+            sleep 30
+            install_once
+          fi
+        fi
+        {
+          echo "FLUTTER_ROOT=$SDK_DIR"
+          echo "PUB_CACHE=$HOME/.pub-cache"
+        } >> "$GITHUB_ENV"
+        {
+          echo "$SDK_DIR/bin"
+          echo "$SDK_DIR/bin/cache/dart-sdk/bin"
+          echo "$HOME/.pub-cache/bin"
+        } >> "$GITHUB_PATH"
+    - name: Save Flutter SDK cache (Linux ARM64)
+      if: runner.os == 'Linux' && runner.arch == 'ARM64' && inputs.restore-only != 'true' && steps.arm64-sdk-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ runner.tool_cache }}/flutter-arm64-${{ inputs.flutter-version }}
+        key: ${{ steps.arm64-sdk-cache.outputs.cache-primary-key }}
     # The cache keys and paths flutter-action would use; installs nothing.
     # Should this fail, the setup below downloads the SDK.
     - id: keys
-      if: inputs.restore-only == 'true'
+      if: inputs.restore-only == 'true' && (runner.os != 'Linux' || runner.arch != 'ARM64')
       uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
       continue-on-error: true
       with:
@@ -66,6 +124,7 @@ runs:
         key: ${{ steps.keys.outputs.PUB-CACHE-KEY }}-${{ hashFiles('**/pubspec.lock') }}
     # With a restored SDK the setup script downloads nothing.
     - id: flutter
+      if: runner.os != 'Linux' || runner.arch != 'ARM64'
       uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
       continue-on-error: true
       with:

@@ -190,6 +190,10 @@ jobs:
         working-directory: example
         run: flutter test integration_test/interpreter_coexistence_test.dart -d macos --timeout 600s
 
+      - name: Run environment release tests (macOS desktop)
+        working-directory: example
+        run: flutter test integration_test/environment_release_test.dart -d macos --timeout 600s
+
       # InterpreterOptions.errorReporter goes through the prebuilt helper
       # library (Resources/libtflite_custom_ops.dylib) the app bundles, so
       # only a built app can run it.
@@ -312,6 +316,10 @@ jobs:
         working-directory: example
         run: xvfb-run -a flutter test integration_test/interpreter_coexistence_test.dart -d linux --timeout 600s
 
+      - name: Run environment release tests (Linux desktop)
+        working-directory: example
+        run: xvfb-run -a flutter test integration_test/environment_release_test.dart -d linux --timeout 600s
+
       # InterpreterOptions.errorReporter goes through the native helper
       # library (tflite_custom_ops) the app bundles, so only a built app can
       # run it.
@@ -328,6 +336,52 @@ jobs:
       - name: Run example tool tests
         working-directory: example
         run: flutter test test
+
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/flutter
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Install Linux desktop dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb mesa-vulkan-drivers
+
+      - name: Enable Linux desktop
+        run: flutter config --enable-linux-desktop
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # Unit tests load linux/lib/arm64/{libtensorflowlite_c-linux,libLiteRt}.so
+      # via the loader's Abi.linuxArm64 package-path fallback.
+      - name: Run tests
+        run: flutter test
+
+      # End-to-end production-bundle tests on Linux ARM64. FlexDelegate is
+      # deprecated and x86_64-only on Linux, so example/flex_test_host is not
+      # run here.
+      - name: Run CompiledModel integration tests (Linux ARM64 desktop)
+        working-directory: example
+        run: xvfb-run -a flutter test integration_test/compiled_model_test.dart -d linux --timeout 600s
+
+      - name: Run Interpreter/CompiledModel coexistence tests (Linux ARM64 desktop)
+        working-directory: example
+        run: xvfb-run -a flutter test integration_test/interpreter_coexistence_test.dart -d linux --timeout 600s
+
+      - name: Run environment release tests (Linux ARM64 desktop)
+        working-directory: example
+        run: xvfb-run -a flutter test integration_test/environment_release_test.dart -d linux --timeout 600s
+
+      - name: Run Interpreter error reporter tests (Linux ARM64 desktop)
+        working-directory: example
+        run: xvfb-run -a flutter test integration_test/interpreter_error_reporter_test.dart -d linux --timeout 600s
 
   build-windows:
     runs-on: windows-2022
@@ -348,7 +402,10 @@ jobs:
       # fallback. This job also guards the LiteRtLayout ABI on an MSVC build
       # (68/72-byte struct sizes since LiteRT 2.3.0).
       - name: Run CompiledModel smoke tests
-        run: flutter test test/compiled_model_smoke_test.dart
+        run: >
+          flutter test
+          test/compiled_model_smoke_test.dart
+          test/windows_software_gpu_test.dart
 
       # Interpreter C API tests against the committed
       # windows/libtensorflowlite_c-win.dll, which host tests load via the
@@ -365,6 +422,8 @@ jobs:
           test/native/xnnpack_weights_cache_test.dart
           test/native/interpreter_error_reporter_test.dart
           test/native/interpreter_custom_allocation_test.dart
+          test/native/interpreter_pool_dispose_test.dart
+          test/native/isolate_interpreter_test.dart
 
       # The camera-frame family is pure Dart (no native library, no dart:io),
       # so unlike the rest of test/ it can run on Windows. These cover the
@@ -431,6 +490,10 @@ jobs:
       - name: Run Interpreter/CompiledModel coexistence tests (Windows desktop)
         working-directory: example
         run: flutter test integration_test/interpreter_coexistence_test.dart -d windows --timeout 600s
+
+      - name: Run environment release tests (Windows desktop)
+        working-directory: example
+        run: flutter test integration_test/environment_release_test.dart -d windows --timeout 600s
 
       - name: Run Interpreter error reporter tests (Windows desktop)
         working-directory: example
@@ -553,6 +616,8 @@ jobs:
           flutter test --platform chrome
           test/compiled_model_web_test.dart
           test/litertjs_multi_input_web_test.dart
+          test/litertjs_dynamic_shape_web_test.dart
+          test/default_shapes_test.dart
           test/web_detector_utils_web_test.dart
           test/litert_web_loader_test.dart
           test/litert_web_loader_retry_web_test.dart
@@ -728,6 +793,7 @@ jobs:
             bash ../scripts/android_flutter_test.sh integration_test/compiled_model_test.dart --timeout 600s
             bash ../scripts/android_flutter_test.sh integration_test/interpreter_coexistence_test.dart --timeout 600s
             bash ../scripts/android_flutter_test.sh integration_test/interpreter_error_reporter_test.dart --timeout 600s
+            bash ../scripts/android_flutter_test.sh integration_test/environment_release_test.dart --timeout 600s
 
       # Kept when the job did not pass or a launch had to be tried again: the
       # device log shows what the emulator did while flutter test was silent.

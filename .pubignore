@@ -13,6 +13,8 @@ litert_flex/
 
 # Build artifacts
 build/
+linux/lib/libLiteRtWebGpuAccelerator.so
+linux/lib/arm64/libLiteRtWebGpuAccelerator.so
 
 # flex integration-test host: local-only, not a consumer-facing example
 example/flex_test_host/

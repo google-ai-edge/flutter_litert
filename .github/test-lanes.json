@@ -110,6 +110,23 @@
       "iteration_minutes": 0.1,
       "run_minutes": 0.01
     },
+    "unit-linux-arm64": {
+      "auto": false,
+      "mirrors": "flutter-ci.yml:build-linux-arm64",
+      "runner": "ubuntu-24.04-arm",
+      "timeout": 60,
+      "setup": {"flutter": true, "apt": "clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb", "desktop": "linux", "pub_get": ["."]},
+      "cwd": ".",
+      "include": ["test/**/*_test.dart"],
+      "test_on": ["vm", "dart-vm", "linux", "posix"],
+      "batch": true,
+      "shuffle": true,
+      "command": ["flutter", "test", "--reporter", "expanded", "--test-randomize-ordering-seed={seed}", "--file-reporter", "json:{report}", "{files}"],
+      "fixed_minutes": 4,
+      "build_minutes": 0.3,
+      "iteration_minutes": 0.1,
+      "run_minutes": 0.01
+    },
     "unit-windows": {
       "auto": true,
       "mirrors": "flutter-ci.yml:build-windows",
@@ -119,12 +136,15 @@
       "cwd": ".",
       "files": [
         "test/compiled_model_smoke_test.dart",
+        "test/windows_software_gpu_test.dart",
         "test/native/interpreter_cancellation_test.dart",
         "test/native/interpreter_api_parity_test.dart",
         "test/native/interpreter_info_test.dart",
         "test/native/xnnpack_weights_cache_test.dart",
         "test/native/interpreter_error_reporter_test.dart",
         "test/native/interpreter_custom_allocation_test.dart",
+        "test/native/interpreter_pool_dispose_test.dart",
+        "test/native/isolate_interpreter_test.dart",
         "test/util/camera_frame_prepare_test.dart",
         "test/util/camera_frame_test.dart",
         "test/util/camera_frame_rpc_test.dart",
@@ -183,6 +203,8 @@
       "files": [
         "test/compiled_model_web_test.dart",
         "test/litertjs_multi_input_web_test.dart",
+        "test/litertjs_dynamic_shape_web_test.dart",
+        "test/default_shapes_test.dart",
         "test/web_detector_utils_web_test.dart",
         "test/litert_web_loader_test.dart",
         "test/litert_web_loader_retry_web_test.dart",
@@ -237,7 +259,8 @@
         "example/integration_test/interpreter_error_reporter_test.dart",
         "example/integration_test/metal_delegate_test.dart",
         "example/integration_test/xnnpack_delegate_test.dart",
-        "example/integration_test/coreml_delegate_test.dart"
+        "example/integration_test/coreml_delegate_test.dart",
+        "example/integration_test/environment_release_test.dart"
       ],
       "command": ["flutter", "test", "{file}", "-d", "macos", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 20,
@@ -256,7 +279,8 @@
       "files": [
         "example/integration_test/compiled_model_test.dart",
         "example/integration_test/interpreter_coexistence_test.dart",
-        "example/integration_test/interpreter_error_reporter_test.dart"
+        "example/integration_test/interpreter_error_reporter_test.dart",
+        "example/integration_test/environment_release_test.dart"
       ],
       "command": ["xvfb-run", "-a", "flutter", "test", "{file}", "-d", "linux", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 20,
@@ -265,22 +289,44 @@
       "iteration_minutes": 0,
       "run_minutes": 0.2
     },
+    "desktop-linux-arm64": {
+      "auto": false,
+      "mirrors": "flutter-ci.yml:build-linux-arm64",
+      "runner": "ubuntu-24.04-arm",
+      "timeout": 60,
+      "setup": {"flutter": true, "apt": "clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb mesa-vulkan-drivers", "desktop": "linux", "pub_get": ["."]},
+      "cwd": "example",
+      "files": [
+        "example/integration_test/compiled_model_test.dart",
+        "example/integration_test/interpreter_coexistence_test.dart",
+        "example/integration_test/interpreter_error_reporter_test.dart",
+        "example/integration_test/environment_release_test.dart"
+      ],
+      "command": ["xvfb-run", "-a", "flutter", "test", "{file}", "-d", "linux", "--timeout", "600s", "--file-reporter", "json:{report}"],
+      "run_timeout": 20,
+      "fixed_minutes": 4,
+      "build_minutes": 6,
+      "iteration_minutes": 0,
+      "run_minutes": 0.2
+    },
     "desktop-windows": {
       "auto": true,
       "mirrors": "flutter-ci.yml:build-windows",
       "runner": "windows-2022",
-      "timeout": 45,
+      "timeout": 110,
       "setup": {"flutter": true, "pub_get": ["."]},
       "cwd": "example",
       "files": [
         "example/integration_test/compiled_model_test.dart",
         "example/integration_test/interpreter_coexistence_test.dart",
-        "example/integration_test/interpreter_error_reporter_test.dart"
+        "example/integration_test/interpreter_error_reporter_test.dart",
+        {"path": "example/integration_test/environment_release_test.dart", "minutes": 4}
       ],
       "command": ["flutter", "test", "{file}", "-d", "windows", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 20,
+      "first_run_timeout": 40,
       "fixed_minutes": 3,
-      "build_minutes": 6,
+      "build_minutes": 20,
       "iteration_minutes": 0,
       "run_minutes": 0.3
     },
@@ -380,7 +426,8 @@
       "files": [
         "example/integration_test/compiled_model_test.dart",
         "example/integration_test/interpreter_coexistence_test.dart",
-        "example/integration_test/interpreter_error_reporter_test.dart"
+        "example/integration_test/interpreter_error_reporter_test.dart",
+        "example/integration_test/environment_release_test.dart"
       ],
       "command": ["bash", "../scripts/android_flutter_test.sh", "{file}", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 30,
@@ -473,7 +520,8 @@
         "example/integration_test/compiled_model_test.dart",
         "example/integration_test/ios_compiled_model_npu_test.dart",
         "example/integration_test/interpreter_delegate_fallback_test.dart",
-        "example/integration_test/interpreter_coexistence_test.dart"
+        "example/integration_test/interpreter_coexistence_test.dart",
+        "example/integration_test/environment_release_test.dart"
       ],
       "command": ["flutter", "test", "{file}", "-d", "$SIMULATOR_UDID", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "after_run": [["cat", "$RUNNER_TEMP/ios-launch-gate.log"]],

@@ -551,3 +551,4 @@ jobs:
           run_ios_test integration_test/ios_compiled_model_npu_test.dart || exit $?
           run_ios_test integration_test/interpreter_delegate_fallback_test.dart || exit $?
           run_ios_test integration_test/interpreter_coexistence_test.dart || exit $?
+          run_ios_test integration_test/environment_release_test.dart || exit $?

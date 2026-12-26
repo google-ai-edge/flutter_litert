@@ -77,6 +77,8 @@ yarn-error.log*
 # desktop binaries
 **/blobs/*
 !**/blobs/.gitkeep
+linux/lib/libLiteRtWebGpuAccelerator.so
+linux/lib/arm64/libLiteRtWebGpuAccelerator.so
 
 # models
 example/object_detection_ssd_mobilenet/assets/models/labelmap.txt
