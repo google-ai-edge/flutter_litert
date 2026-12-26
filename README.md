@@ -174,7 +174,7 @@ lines.
 ```yaml
 dependencies:
   # tflite_flutter: ^0.11.0
-  flutter_litert: ^4.5.0
+  flutter_litert: ^4.6.0
 ```
 
 **2. Change the import.**
@@ -1342,7 +1342,7 @@ Add [`flutter_litert_flex`](https://pub.dev/packages/flutter_litert_flex) to you
 
 ```yaml
 dependencies:
-  flutter_litert: ^4.5.0
+  flutter_litert: ^4.6.0
   flutter_litert_flex: ^2.1.0
 ```
 
@@ -1350,7 +1350,7 @@ Use the matching versions:
 
 | flutter_litert | flutter_litert_flex | Flex platforms |
 | --- | --- | --- |
-| 4.1.0 or newer | 2.1.0 | iOS 15+, macOS, Linux, Windows |
+| 4.1.0 or newer | 2.1.0 | iOS 15+, macOS, Linux (x86_64), Windows |
 | 4.0.x | 2.0.0 | iOS 15+, macOS, Linux, Windows |
 | 3.10.x | 1.3.0 | Android, iOS, macOS, Linux, Windows |
 
@@ -2966,7 +2966,12 @@ Bundling:
 - Android: the runtime comes from Google's official Maven AARs (`com.google.ai.edge.litert`), extracted automatically by Gradle. The plugin takes `libLiteRt.so` for `arm64-v8a`, `armeabi-v7a`, and `x86_64` from the `litert` 2.4.1 AAR, and `libLiteRtClGlAccelerator.so` by default for `arm64-v8a` and `x86_64` from the `litert-gpu` 2.4.1 AAR. The `Interpreter` and `CompiledModel` both load that one `libLiteRt.so`. 32-bit `x86` is not packaged, and `minSdk` is 24. The AARs' Java classes are not added to the app. SoC-specific NPU runtimes remain app-provided.
 - iOS: the Interpreter ships as TensorFlowLiteC xcframeworks (SPM remote binary targets, or vendored via CocoaPods); CompiledModel ships as the `LiteRt` and `LiteRtMetalAccelerator` xcframeworks (release `litert-ios-v2.4.1`, the same files for SPM and CocoaPods): the runtime is Google's runtime-only LiteRT 2.4.1 iOS build (only the LiteRT C API exported) and the Metal accelerator is Google's 2.4.1 build, both from `storage.googleapis.com/litert/binaries/2.4.1/`. Both are built for iOS 15.0, which is the plugin's minimum.
 - macOS: the Interpreter is the prebuilt TensorFlow Lite C library; CompiledModel is the `libLiteRt` and `libLiteRtMetalAccelerator` pair from the official `ai-edge-litert` 2.4.1 wheel, plus a Core ML NPU delegate built from the LiteRT v2.4.1 source; all bundled via CocoaPods or SPM.
-- Windows, Linux: the Interpreter is the prebuilt TensorFlow Lite C library bundled via CMake; CompiledModel is the `libLiteRt` library from the official `ai-edge-litert` 2.4.1 wheel, bundled via CMake. Both are x86_64 only. See [Linux and Windows build options](#linux-and-windows-build-options) for Linux arm64 and for leaving the CompiledModel runtime out of the bundle.
+- Windows, Linux: the Interpreter is the prebuilt TensorFlow Lite C library
+  bundled via CMake; CompiledModel is the official LiteRT 2.4.1 `libLiteRt`
+  library and WebGPU accelerator, bundled via CMake. Windows is x86_64 only;
+  Linux supports both x86_64 and arm64. See
+  [Linux and Windows build options](#linux-and-windows-build-options) for Linux
+  architectures and for leaving the CompiledModel runtime out of the bundle.
 - Windows runtime DLLs: since 4.1.0 the Interpreter library (`libtensorflowlite_c-win.dll`) is built with the static C runtime (`/MT`). It imports only `KERNEL32.dll` and needs no Visual C++ redistributable. Google's `libLiteRt.dll` imports `vcruntime140_threads.dll`, which many machines do not have, so the plugin bundles that file next to it. It is Microsoft's unmodified redistributable file from the Visual C++ 2022 redistributable (`Microsoft.VC143.CRT`, version 14.44.35211.0). Without it, `CompiledModel` fails to load on those machines with error 126. `tflite_custom_ops.dll` still uses the dynamic C runtime.
 - Web: the Interpreter runs on LiteRT.js (`@litertjs/core@2.6.0`, auto-loaded by `LiteRtInterpreter`) or TFLite.js (`tflite-js@v0.0.1-alpha.10`, loaded via `initializeWeb()`). CompiledModel runs on that same auto-loaded LiteRT.js runtime through its async API; see [CompiledModel on the web](#compiledmodel-on-the-web).
 
@@ -2987,9 +2992,35 @@ set(FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME OFF)
 include(flutter/generated_plugins.cmake)
 ```
 
-With `OFF` the plugin skips a 17.4 MB download and 26 MB of bundle on Linux, and a 46 MB download and 53 MB of bundle on Windows. In both settings it bundles the TensorFlow Lite C library used by `Interpreter`, the custom ops library, and on Windows `vcruntime140_threads.dll`, so `Interpreter` is not affected. `CompiledModel` then runs on whatever `libLiteRt` the app bundle contains (`lib/libLiteRt.so` next to the executable on Linux, `libLiteRt.dll` next to the executable on Windows). The plugin does not check that library's version, and it must be compatible with the LiteRT 2.4.1 C API that the plugin binds. If the bundle has no `libLiteRt`, creating a `CompiledModel` throws `UnsupportedError`. (An app started from its project directory, as `flutter run` and `flutter test` do, can still find the plugin's own `libLiteRt` in the package directory through the loader's development fallback. A deployed app cannot.)
+With `OFF` the plugin skips a 17.4 MB download and 26 MB of bundle on Linux
+x86_64 (15.8 MB and 23 MB on Linux arm64), and a 46 MB download and 53 MB of
+bundle on Windows. In both settings it bundles the TensorFlow Lite C library
+used by `Interpreter`, the custom ops library, and on Windows
+`vcruntime140_threads.dll`, so `Interpreter` is not affected. `CompiledModel`
+then runs on whatever `libLiteRt` the app bundle contains (`lib/libLiteRt.so`
+next to the executable on Linux, `libLiteRt.dll` next to the executable on
+Windows). The plugin does not check that library's version, and it must be
+compatible with the LiteRT 2.4.1 C API that the plugin binds. If the bundle has
+no `libLiteRt`, creating a `CompiledModel` throws `UnsupportedError`. (An app
+started from its project directory, as `flutter run` and `flutter test` do, can
+still find the plugin's own `libLiteRt` in the package directory through the
+loader's development fallback. A deployed app cannot.)
 
-**Linux architectures.** The plugin's prebuilt Linux libraries are x86_64 only, and since 4.1.0 they are bundled only when the target is x86_64. For any other target (for example Linux arm64) the app still builds, the plugin bundles only its custom ops library, which is compiled from source, and CMake prints a warning that no native runtime is available. On such a target `Interpreter` throws `UnsupportedError` when it is first used. `CompiledModel` works only if another package puts a `libLiteRt.so` for that architecture in the bundle's `lib` directory, and throws `UnsupportedError` otherwise.
+**Linux architectures.** The plugin bundles prebuilt Linux libraries for both
+x86_64 (`linux/lib/`) and arm64 (`linux/lib/arm64/`): the TensorFlow Lite C
+library (`Interpreter`), the LiteRT 2.4.1 runtime (`CompiledModel`), and the
+matching WebGPU GPU accelerator (fetched by CMake at configure time, gated by
+`FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME`). The arm64 binaries are built with a
+glibc 2.27 floor and no dynamic `libstdc++.so.6` dependency (supporting Ubuntu
+18.04+/20.04+/22.04+/24.04+, Debian 10+/11+/12+/13+, Raspberry Pi OS
+Bookworm/Trixie, and Jetson JetPack 5/6). The deprecated `FlexDelegate` addon
+(`flutter_litert_flex`) remains x86_64 only on Linux. For any other Linux
+target (for example `linux-riscv64`) the app still builds, the plugin bundles
+only its custom ops library, which is compiled from source, and CMake prints a
+warning that no native runtime is available. On such a target `Interpreter`
+throws `UnsupportedError` when it is first used, and `CompiledModel` works only
+if another package puts a `libLiteRt.so` for that architecture in the bundle's
+`lib` directory.
 
 ### Open-source notices for the Android runtime
 

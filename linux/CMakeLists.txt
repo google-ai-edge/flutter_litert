@@ -29,25 +29,29 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK)
 # Build the TFLite custom ops library (e.g., Convolution2DTransposeBias for MediaPipe)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../src" "${CMAKE_CURRENT_BINARY_DIR}/custom_ops")
 
-# Every prebuilt library in linux/lib is x86_64 only, so they are bundled (and
-# the accelerator downloaded) only for an x86_64 target. The Flutter tool
-# always passes the target as FLUTTER_TARGET_PLATFORM (linux-x64, linux-arm64,
-# linux-riscv64). It cross-builds by setting the compiler target, without a
-# toolchain file, so CMAKE_SYSTEM_PROCESSOR is then the build host's processor
-# and is used only when CMake is run without the Flutter tool.
+# Prebuilt libraries are shipped for x86_64 (linux/lib) and arm64
+# (linux/lib/arm64). The Flutter tool always passes the target as
+# FLUTTER_TARGET_PLATFORM (linux-x64, linux-arm64, linux-riscv64). It
+# cross-builds by setting the compiler target, without a toolchain file, so
+# CMAKE_SYSTEM_PROCESSOR is then the build host's processor and is used only
+# when CMake is run without the Flutter tool.
 if(NOT "${FLUTTER_TARGET_PLATFORM}" STREQUAL "")
   set(FLUTTER_LITERT_TARGET_ARCH "${FLUTTER_TARGET_PLATFORM}")
   if(FLUTTER_TARGET_PLATFORM STREQUAL "linux-x64")
-    set(FLUTTER_LITERT_TARGET_IS_X86_64 TRUE)
+    set(FLUTTER_LITERT_ARCH_KEY "x86_64")
+  elseif(FLUTTER_TARGET_PLATFORM STREQUAL "linux-arm64")
+    set(FLUTTER_LITERT_ARCH_KEY "arm64")
   else()
-    set(FLUTTER_LITERT_TARGET_IS_X86_64 FALSE)
+    set(FLUTTER_LITERT_ARCH_KEY "")
   endif()
 else()
   set(FLUTTER_LITERT_TARGET_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    set(FLUTTER_LITERT_TARGET_IS_X86_64 TRUE)
+    set(FLUTTER_LITERT_ARCH_KEY "x86_64")
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set(FLUTTER_LITERT_ARCH_KEY "arm64")
   else()
-    set(FLUTTER_LITERT_TARGET_IS_X86_64 FALSE)
+    set(FLUTTER_LITERT_ARCH_KEY "")
   endif()
 endif()
 
@@ -85,6 +89,8 @@ function(flutter_litert_fetch_lib path url sha)
     message(STATUS "flutter_litert: ${path} does not match the pinned SHA-256; replacing it")
     file(REMOVE "${path}")
   endif()
+  get_filename_component(_dest_dir "${path}" DIRECTORY)
+  file(MAKE_DIRECTORY "${_dest_dir}")
   # GitHub answers a release download with an error now and then, for seconds
   # at a time: three attempts made back to back all failed in a Windows CI run
   # on 2026-11-05. So the attempts are spaced 5, 10, 20 and 40 s apart, and a
@@ -128,22 +134,36 @@ set(flutter_litert_bundled_libraries
   "$<TARGET_FILE:tflite_custom_ops>"
 )
 
-if(FLUTTER_LITERT_TARGET_IS_X86_64)
+if(FLUTTER_LITERT_ARCH_KEY STREQUAL "x86_64")
+  set(FLUTTER_LITERT_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/lib")
+  set(FLUTTER_LITERT_WEBGPU_URL
+    "https://github.com/google-ai-edge/flutter_litert/releases/download/litert-desktop-gpu-v2.4.1/libLiteRtWebGpuAccelerator.so")
+  set(FLUTTER_LITERT_WEBGPU_SHA
+    "c4343e7fa26a382432a48add27339f7a4b5d30502b3cca65a474bf6bcfc22d1e")
+elseif(FLUTTER_LITERT_ARCH_KEY STREQUAL "arm64")
+  set(FLUTTER_LITERT_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/lib/arm64")
+  set(FLUTTER_LITERT_WEBGPU_URL
+    "https://github.com/google-ai-edge/flutter_litert/releases/download/litert-desktop-gpu-v2.4.1/libLiteRtWebGpuAccelerator-linux-arm64.so")
+  set(FLUTTER_LITERT_WEBGPU_SHA
+    "43e1837068ac28a4b786c21f2b70c6e6676e8a044e24f195162c22317eb4d39a")
+endif()
+
+if(NOT "${FLUTTER_LITERT_ARCH_KEY}" STREQUAL "")
   list(APPEND flutter_litert_bundled_libraries
-    "${CMAKE_CURRENT_SOURCE_DIR}/lib/libtensorflowlite_c-linux.so"
+    "${FLUTTER_LITERT_LIB_DIR}/libtensorflowlite_c-linux.so"
   )
   if(FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME)
     flutter_litert_fetch_lib(
-      "${CMAKE_CURRENT_SOURCE_DIR}/lib/libLiteRtWebGpuAccelerator.so"
-      "https://github.com/google-ai-edge/flutter_litert/releases/download/litert-desktop-gpu-v2.4.1/libLiteRtWebGpuAccelerator.so"
-      "c4343e7fa26a382432a48add27339f7a4b5d30502b3cca65a474bf6bcfc22d1e")
+      "${FLUTTER_LITERT_LIB_DIR}/libLiteRtWebGpuAccelerator.so"
+      "${FLUTTER_LITERT_WEBGPU_URL}"
+      "${FLUTTER_LITERT_WEBGPU_SHA}")
     list(APPEND flutter_litert_bundled_libraries
-      # LiteRT Next runtime (CompiledModel API) + WebGPU/Vulkan GPU accelerator,
-      # x86_64; from the official ai-edge-litert 2.4.1 PyPI wheel. The runtime
-      # discovers the accelerator by scanning its own directory for the bare
-      # soname, so both must land in the same bundled lib/ dir.
-      "${CMAKE_CURRENT_SOURCE_DIR}/lib/libLiteRt.so"
-      "${CMAKE_CURRENT_SOURCE_DIR}/lib/libLiteRtWebGpuAccelerator.so"
+      # LiteRT Next runtime (CompiledModel API) + WebGPU/Vulkan GPU accelerator
+      # (LiteRT 2.4.1). The runtime discovers the accelerator by scanning its
+      # own directory for the bare soname, so both must land in the same
+      # bundled lib/ dir.
+      "${FLUTTER_LITERT_LIB_DIR}/libLiteRt.so"
+      "${FLUTTER_LITERT_LIB_DIR}/libLiteRtWebGpuAccelerator.so"
     )
   else()
     message(STATUS "flutter_litert: FLUTTER_LITERT_BUNDLE_DESKTOP_RUNTIME is OFF; not bundling libLiteRt.so or libLiteRtWebGpuAccelerator.so")
@@ -152,9 +172,10 @@ else()
   message(WARNING
     "flutter_litert: no native runtime is available for ${FLUTTER_LITERT_TARGET_ARCH}. "
     "The prebuilt TensorFlow Lite C library (Interpreter) and the LiteRT runtime "
-    "and WebGPU accelerator (CompiledModel) are x86_64 only, so none of them is "
-    "bundled. The app still builds. At run time Interpreter and CompiledModel "
-    "throw UnsupportedError unless the app provides the libraries itself.")
+    "and WebGPU accelerator (CompiledModel) are x86_64 and arm64 only, so none "
+    "of them is bundled. The app still builds. At run time Interpreter and "
+    "CompiledModel throw UnsupportedError unless the app provides the libraries "
+    "itself.")
 endif()
 
 # Flutter's generated_plugins.cmake references plugins by their directory name
