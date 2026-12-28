@@ -25,6 +25,23 @@ typedef IsolateRpcHandler =
 /// the main side's `IsolateWorkerBase.disposeGracefully` can proceed, and
 /// [receivePort] is closed. An unknown op replies with an error.
 ///
+/// Requests are handled one at a time, in the order they arrive: the next one
+/// starts when the handler of the one before it has finished or thrown.
+/// Without this, a handler that awaits lets the next request start in the
+/// middle of it. Handlers usually share state, such as the input buffer of a
+/// model, so one request could then get the result of another.
+///
+/// * [disposeOp] waits its turn too. It runs after the requests that arrived
+///   before it, and that wait counts towards the timeout of
+///   `disposeGracefully`. Requests that arrived after it get no reply, as when
+///   the port is already closed.
+/// * A handler must not wait for a later request: that request cannot start
+///   until the handler ends.
+///
+/// Pass `sequential: false` to start every request as soon as it arrives, even
+/// while others are running. Use it only when the handlers share nothing that
+/// another request changes, or do their own locking.
+///
 /// Call this from an `@pragma('vm:entry-point')` isolate entry after the initial
 /// handshake (`mainSendPort.send(receivePort.sendPort)`):
 ///
@@ -44,8 +61,11 @@ void serveIsolateRpc({
   required Map<String, IsolateRpcHandler> handlers,
   String disposeOp = 'dispose',
   Future<void> Function()? onDispose,
+  bool sequential = true,
 }) {
-  receivePort.listen((message) async {
+  late final StreamSubscription<dynamic> requests;
+
+  Future<void> handle(dynamic message) async {
     if (message is! Map) return;
     final int? id = message['id'] as int?;
     final String? op = message['op'] as String?;
@@ -58,6 +78,8 @@ void serveIsolateRpc({
         // force-killing the isolate.
         mainSendPort.send({'id': id, 'result': null});
         receivePort.close();
+        // Drop the requests that are still waiting behind this one.
+        requests.cancel();
         return;
       }
 
@@ -73,5 +95,12 @@ void serveIsolateRpc({
       final String error = e is IsolateRpcExactError ? e.message : '$e\n$st';
       mainSendPort.send({'id': id, 'error': error});
     }
+  }
+
+  requests = receivePort.listen((message) {
+    final Future<void> handled = handle(message);
+    // A paused subscription keeps the messages that arrive, in order, until
+    // this request has been handled.
+    if (sequential) requests.pause(handled);
   });
 }

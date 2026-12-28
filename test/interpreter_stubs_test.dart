@@ -58,6 +58,27 @@ void main() {
       );
       expect(() => tensor.shapeSignature, throwsUnsupportedError);
     });
+
+    test('sizes its buffer from the shape', () {
+      web_tensor.Tensor create(TensorType type, List<int> shape) =>
+          web_tensor.Tensor.fromMetadata(name: 't', type: type, shape: shape);
+
+      for (final (type, shape, elements, bytes) in [
+        (TensorType.float32, [1, 8], 8, 32),
+        (TensorType.uint8, [2, 3], 6, 6),
+        (TensorType.float32, <int>[], 1, 4),
+        (TensorType.float32, [0, 8], 0, 0),
+        // A negative dimension is not known yet.
+        (TensorType.float32, [-1, 8], 0, 0),
+        (TensorType.float32, [-1, -1], 0, 0),
+        (TensorType.uint8, [2, -1, 3], 0, 0),
+      ]) {
+        final tensor = create(type, shape);
+        expect(tensor.shape, shape);
+        expect(tensor.numElements(), elements, reason: '$type $shape');
+        expect(tensor.numBytes(), bytes, reason: '$type $shape');
+      }
+    });
   });
 
   group('web XNNPack', () {

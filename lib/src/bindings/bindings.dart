@@ -67,10 +67,13 @@ DynamicLibrary _loadDesktopLibrary() {
     final execDir = Directory(Platform.resolvedExecutable).parent.path;
     final subDir = Platform.isLinux ? 'lib/' : '';
     final packagePath = _resolvePackagePath('flutter_litert');
-    final platformDir = Platform.isLinux ? 'linux/lib' : 'windows';
+    final platformDir = Platform.isLinux
+        ? linuxBundledLibraryDir(Abi.current())
+        : 'windows';
     paths = [
       '$execDir/$subDir$libName',
-      if (packagePath != null) '$packagePath/$platformDir/$libName',
+      if (packagePath != null && platformDir != null)
+        '$packagePath/$platformDir/$libName',
     ];
   }
 

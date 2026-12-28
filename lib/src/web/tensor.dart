@@ -20,6 +20,9 @@ class Tensor {
   Uint8List _data;
 
   /// Creates a tensor from metadata (name, type, and shape).
+  ///
+  /// The buffer is empty when a dimension of [shape] is negative (not known
+  /// yet), until [data] is set.
   Tensor.fromMetadata({
     required String name,
     required TensorType type,
@@ -80,7 +83,10 @@ class Tensor {
   int numBytes() => _data.length;
 
   /// Returns the number of elements in a flattened (1-D) view of the tensor.
-  int numElements() => shape_utils.computeNumElements(_shape);
+  ///
+  /// 0 when a dimension is negative (not known yet).
+  int numElements() =>
+      _hasUnknownSize(_shape) ? 0 : shape_utils.computeNumElements(_shape);
 
   /// Copies the given data into this tensor.
   void setTo(Object src) {
@@ -118,8 +124,12 @@ class Tensor {
       'Tensor{name: $_name, type: $_type, shape: $_shape, data: ${_data.length}}';
 }
 
-/// Computes the byte size for a given tensor type and shape.
+bool _hasUnknownSize(List<int> shape) => shape.any((dim) => dim < 0);
+
+/// Computes the byte size for a given tensor type and shape: 0 when a
+/// dimension is negative (not known yet).
 int _computeByteSize(TensorType type, List<int> shape) {
+  if (_hasUnknownSize(shape)) return 0;
   int numElements = 1;
   for (final dim in shape) {
     numElements *= dim;

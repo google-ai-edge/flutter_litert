@@ -39,6 +39,15 @@ Float32List _seededInput(int seed) {
   }
 }
 
+/// Completes when the other isolate has started the next run.
+///
+/// The first loading state is set by the caller, the second one is sent by the
+/// other isolate just before its native call. Whoever awaits this continues
+/// before the idle state that ends the run can be handled.
+Future<void> _runStarted(IsolateInterpreter isolate) => isolate.stateChanges
+    .where((state) => state == IsolateInterpreterState.loading)
+    .elementAt(1);
+
 void main() {
   group('IsolateInterpreter run semantics', () {
     late Interpreter interpreter;
@@ -55,6 +64,45 @@ void main() {
     tearDown(() async {
       await isolateInterpreter.close();
       if (!interpreter.isDeleted) interpreter.close();
+    });
+
+    test('close waits for the native run in progress', () async {
+      final started = _runStarted(isolateInterpreter);
+      final run = isolateInterpreter.runForMultipleInputs(
+        [_seededInput(1)],
+        {0: Float32List(_boxesLen), 1: Float32List(_scoresLen)},
+      );
+      final runEnds = expectLater(run, throwsStateError);
+      await started;
+      expect(isolateInterpreter.state, IsolateInterpreterState.loading);
+
+      final first = isolateInterpreter.close();
+      final second = isolateInterpreter.close();
+      await second;
+
+      // The other isolate reports idle only after the native call returned.
+      expect(isolateInterpreter.state, IsolateInterpreterState.idle);
+      await first;
+      await runEnds;
+    });
+
+    test('close ends after the isolate died in a failed run', () async {
+      final started = _runStarted(isolateInterpreter);
+      // The model has one input, so the other isolate throws and ends.
+      final run = isolateInterpreter.runForMultipleInputs(
+        [_seededInput(1), _seededInput(2)],
+        {0: Float32List(_boxesLen), 1: Float32List(_scoresLen)},
+      );
+      final runEnds = expectLater(run, throwsStateError);
+      await started;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+
+      final closed = Future.wait([
+        isolateInterpreter.close(),
+        isolateInterpreter.close(),
+      ]);
+      await closed.timeout(const Duration(seconds: 20));
+      await runEnds;
     });
 
     test('overlapping calls both complete with correct outputs', () async {

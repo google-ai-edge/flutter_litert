@@ -20,6 +20,7 @@ void serveIsolateRpc({
   required Map<String, IsolateRpcHandler> handlers,
   String disposeOp = 'dispose',
   Future<void> Function()? onDispose,
+  bool sequential = true,
 }) {
   throw UnsupportedError(
     'serveIsolateRpc is native-only; dart:isolate is unavailable on web.',
